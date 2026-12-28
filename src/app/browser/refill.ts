@@ -36,32 +36,33 @@ export class Refill {
     let filled = false;
     try {
       if (!kept) { if (opened !== null) this.#opened = opened; this.#retryAt = Date.now() + 5_000; return; }
+      let cutoff = Infinity;
       if (opened !== null) {
         const close = minuteOf(opened) + COLUMN_MS;
         const wait = close + OPENING_PUBLISHED_MS - Date.now();
         if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
         this.o.engine.beat();
-        if (!this.#owed.length) {
-          try { await this.#read(kept, minuteOf(opened) - 2 * COLUMN_MS); }
-          catch (error) { console.warn('recorded history: the opening minute could not be read:', error); this.#opened = opened; this.#retryAt = Date.now() + 30_000; return; }
-        }
+        // The opening minute is read even when a later missed stretch is already queued: that stretch may start in another hour.
+        try { cutoff = Math.min(cutoff, await this.#read(kept, minuteOf(opened) - 2 * COLUMN_MS)); }
+        catch (error) { console.warn('recorded history: the opening minute could not be read:', error); this.#opened = opened; this.#retryAt = Date.now() + 30_000; return; }
       }
       while (this.#owed.length) {
         const stretches = this.#owed.splice(0);
         const from = Math.min(...stretches.map(s => s.from));
-        try { await this.#read(kept, from); }
+        try { cutoff = Math.min(cutoff, await this.#read(kept, from)); }
         catch (error) { console.warn('recorded history: what the page missed could not be read:', error); this.#owed.unshift(...stretches); this.#retryAt = Date.now() + 30_000; return; }
       }
-      filled = true;
+      filled = cutoff < Infinity;
+      if (filled) this.o.engine.refilledTo(cutoff);
     } finally {
       // A failed read must not close the gap: live trades in it would be dropped and the history would not replace them.
-      if (filled) this.o.engine.refilledTo(minuteOf(Date.now()));
-      else this.o.engine.releaseMissed();
+      if (!filled) this.o.engine.releaseMissed();
       this.o.late.say();
     }
   }
 
-  async #read(kept: Recordings, from: number): Promise<void> {
+  /** Reads history up to the minute captured before the import. Returns that minute, which is the refill cutoff. */
+  async #read(kept: Recordings, from: number): Promise<number> {
     const now = Date.now(), since = Math.max(importSince(now, this.o.hours, this.o.retentionMs), hourOf(from));
     const held = heldOf(this.o.engine.heldFrom(since).columns, this.o.engine.heldFrom(since).coverage, [], kept.importedHours());
     // Hours the sleep touched are read again even if an earlier visit marked them: the minutes inside the hole may be missing.
@@ -76,5 +77,6 @@ export class Refill {
     const total = done.rest ? await done.rest : done;
     if (total.error || total.failed) throw new Error(total.error ?? `${total.failed} hours could not be read`);
     if (total.read.length) void kept.markImported(total.read, epoch);
+    return minuteOf(now);
   }
 }

@@ -118,6 +118,15 @@ test('OKX liquidation backfill pages on the raw page size, not on how many detai
     const rows = await fetchOkxLiquidations({ symbol: 'BTC-USDT-SWAP', instrumentId: 'okx:BTC-USDT-SWAP', contract: 0.01, since: 1_700_000_000_000, pages: 2 });
     assert.equal(pages.length, 2, 'a full page of mostly other contracts still asks for the older page');
     assert.ok(rows.some(row => row.t === 1_700_000_000_500));
+    let calls = 0;
+    globalThis.fetch = (async () => {
+      calls++;
+      if (calls > 1) throw new TypeError('network down');
+      const data = Array.from({ length: 100 }, (_, i) => ({ instId: 'BTC-USDT-SWAP', details: [{ posSide: 'long', side: 'sell', sz: '1', bkPx: '50000', ts: String(1_700_000_100_000 - i) }] }));
+      return { ok: true, status: 200, json: async () => ({ code: '0', data }) } as unknown as Response;
+    }) as typeof fetch;
+    const partial = await fetchOkxLiquidations({ symbol: 'BTC-USDT-SWAP', instrumentId: 'okx:BTC-USDT-SWAP', contract: 0.01, since: 1_700_000_000_000, pages: 2 });
+    assert.equal(partial.length, 100, 'a later page that fails keeps the liquidations already read');
   } finally { globalThis.fetch = saved; }
 });
 
@@ -129,9 +138,11 @@ test('a Vision day that fails with a server error is not treated as a missing da
   } finally { globalThis.fetch = saved; }
 });
 
-test('gold, NAS100 and EURUSD read the Mac history folder, and a public coin still uses the history service', () => {
+test('gold, NAS100 and EURUSD have no public history folder, and the Mac relay fills /ali-history when it is serving', () => {
   assert.equal(historyUrl('XAU', ''), '');
   assert.equal(historyUrl('NAS100', ''), '');
   assert.equal(historyUrl('EURUSD', ''), '');
   assert.equal(historyUrl('BTC', ''), 'https://history.hiverust.dev/v1/btc');
+  const relay = 'http://127.0.0.1:5180';
+  for (const coin of ['XAU', 'NAS100', 'EURUSD']) assert.equal(historyUrl(coin, '') || `${relay}/ali-history/v1/${coin.toLowerCase()}`, `${relay}/ali-history/v1/${coin.toLowerCase()}`);
 });

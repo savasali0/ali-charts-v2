@@ -71,7 +71,8 @@ export function parseVisionMetrics(csv: string): { t: number; base: number }[] {
 
 export async function fetchVisionAggTrades(symbol: string, from: number, to: number, unit = 1): Promise<HistoryTrade[]> {
   const out: HistoryTrade[] = [];
-  for (const day of visionDays(from, to)) {
+  // A long gap keeps the newest completed days only, so one recovery cannot hold every trade of a multi-day file set.
+  for (const day of visionDays(from, to).slice(-3)) {
     const response = await fetch(visionAggTradesUrl(symbol, day), { signal: AbortSignal.timeout(60_000) });
     if (response.status === 404) continue;
     if (!response.ok) throw new Error(`Binance Vision agg trades HTTP ${response.status}`);

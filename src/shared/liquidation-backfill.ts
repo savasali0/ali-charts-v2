@@ -45,7 +45,11 @@ export async function fetchOkxLiquidations(opts: { symbol: string; instrumentId:
   const found: LiquidationEvent[] = [];
   let after: number | undefined;
   for (let i = 0; i < pages; i++) {
-    const response = await fetch(okxLiquidationUrl(uly, after), { signal: opts.signal ?? AbortSignal.timeout(10_000), cache: 'no-store' });
+    const timeout = AbortSignal.timeout(10_000);
+    const signal = opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout;
+    let response: Response;
+    try { response = await fetch(okxLiquidationUrl(uly, after), { signal, cache: 'no-store' }); }
+    catch { break; }
     if (!response.ok) break;
     const body = await response.json().catch(() => null);
     const rows = parseOkxLiquidations(body, opts.symbol, opts.instrumentId, opts.contract);
