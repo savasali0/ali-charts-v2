@@ -22,7 +22,7 @@ import type { CandleRow, OiBar } from './store.ts';
 import { t } from './i18n.ts';
 import { BTC, EARLIER_BROWSER_VENUES, type Coin } from '../shared/coins.ts';
 import { recorderLockName, recordingsName } from './coin.ts';
-import { historyUrl } from './history-url.ts';
+import { historyAddress, historyUrl } from './history-url.ts';
 import { DAY_HOURS } from './history-window.ts';
 import { ArchiveColumns, depthSinceOf, type ArchiveChange } from './archive/archive-source.ts';
 
@@ -187,7 +187,7 @@ export class BrowserSource implements DataSource, VenueControl {
       // outstanding is failed either way (it may never be answered), and only the first case closes the door.
       if (this.#started) this.#rejectCalls(error); else this.#fail(error);
     };
-    this.#post({ type: 'init', selected: savedSelection(), known: savedKnown(), persist, coin, tier, database: recordingsName(coin.coin), lock: recorderLockName(coin.coin), history: historyUrl(coin.coin) || (relay ? `${relay}/ali-history/v1/${coin.coin.toLowerCase()}` : ''), historyHours, relay });
+    this.#post({ type: 'init', selected: savedSelection(), known: savedKnown(), persist, coin, tier, database: recordingsName(coin.coin), lock: recorderLockName(coin.coin), history: historyAddress(coin.coin, relay), historyHours, relay });
     // Recordings still queued are written as the page goes away.
     addEventListener('pagehide', () => this.#post({ type: 'flush' }));
     // The worker has no document: it is told whether the page is shown, so a hidden tab reads no far books (about 220 KB per OKX book every 15 s).

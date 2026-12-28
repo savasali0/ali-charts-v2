@@ -43,3 +43,8 @@ export function historyUrl(coin: string, search: string = typeof location === 'u
   // No service configured (HISTORY_BASE ''), or one that does not serve this coin yet: off, unless a local one stands in above.
   return HISTORY_BASE && (coin === 'BTC' || OTHER_COINS_SERVED) ? HISTORY_BASE + folder : '';
 }
+
+/** The history folder the page asks the worker to read: the public service, or the Mac relay for gold, NAS100 and EURUSD. */
+export function historyAddress(coin: string, relay: string, search?: string): string {
+  return historyUrl(coin, search) || (relay ? `${relay}/ali-history/v1/${coin.toLowerCase()}` : '');
+}

@@ -43,19 +43,19 @@ export class Refill {
         if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
         this.o.engine.beat();
         // The opening minute is read even when a later missed stretch is already queued: that stretch may start in another hour.
-        try { cutoff = Math.min(cutoff, await this.#read(kept, minuteOf(opened) - 2 * COLUMN_MS)); }
+        try { cutoff = Math.max(cutoff === Infinity ? 0 : cutoff, await this.#read(kept, minuteOf(opened) - 2 * COLUMN_MS)); }
         catch (error) { console.warn('recorded history: the opening minute could not be read:', error); this.#opened = opened; this.#retryAt = Date.now() + 30_000; return; }
       }
       while (this.#owed.length) {
         const stretches = this.#owed.splice(0);
         const from = Math.min(...stretches.map(s => s.from));
-        try { cutoff = Math.min(cutoff, await this.#read(kept, from)); }
+        try { cutoff = Math.max(cutoff === Infinity ? 0 : cutoff, await this.#read(kept, from)); }
         catch (error) { console.warn('recorded history: what the page missed could not be read:', error); this.#owed.unshift(...stretches); this.#retryAt = Date.now() + 30_000; return; }
       }
       filled = cutoff < Infinity;
       if (filled) this.o.engine.refilledTo(cutoff);
     } finally {
-      // A failed read must not close the gap: live trades in it would be dropped and the history would not replace them.
+      // A failed read leaves the gap open only until this returns. Releasing it lets live trades in the gap be kept, because history did not replace them.
       if (!filled) this.o.engine.releaseMissed();
       this.o.late.say();
     }

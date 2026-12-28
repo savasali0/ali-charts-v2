@@ -9,7 +9,7 @@ import { barAbsorbed } from '../src/shared/bar-flow.ts';
 import { LiquidationStream } from '../src/shared/liquidations.ts';
 import { buildBinanceSubscription, normalizeBinanceTopDepth } from '../src/adapters/binance.mts';
 import { binanceFuturesMirror, locationBlocked, locationBlockedError } from '../src/shared/venue-reach.ts';
-import { historyUrl } from '../src/app/history-url.ts';
+import { historyAddress, historyUrl } from '../src/app/history-url.ts';
 import type { LiquidationEvent } from '../src/shared/liquidations.ts';
 
 test('futures REST on fapi maps to the same path on www.binance.com', () => {
@@ -144,5 +144,9 @@ test('gold, NAS100 and EURUSD have no public history folder, and the Mac relay f
   assert.equal(historyUrl('EURUSD', ''), '');
   assert.equal(historyUrl('BTC', ''), 'https://history.hiverust.dev/v1/btc');
   const relay = 'http://127.0.0.1:5180';
-  for (const coin of ['XAU', 'NAS100', 'EURUSD']) assert.equal(historyUrl(coin, '') || `${relay}/ali-history/v1/${coin.toLowerCase()}`, `${relay}/ali-history/v1/${coin.toLowerCase()}`);
+  for (const coin of ['XAU', 'NAS100', 'EURUSD']) {
+    assert.equal(historyAddress(coin, '', ''), '');
+    assert.equal(historyAddress(coin, relay, ''), `${relay}/ali-history/v1/${coin.toLowerCase()}`);
+  }
+  assert.equal(historyAddress('BTC', relay, ''), 'https://history.hiverust.dev/v1/btc');
 });
