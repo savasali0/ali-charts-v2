@@ -78,7 +78,7 @@ export function historySource(venue: string, listing: Pick<Listing, 'symbol' | '
   const sym = encodeURIComponent(listing.symbol), unit = listing.unit || 1;
   switch (venue) {
     case 'binance': case 'binancespot': {
-      const base = venue === 'binance' ? `https://fapi.binance.com/fapi/v1/aggTrades?symbol=${sym}&limit=1000` : `https://api.binance.com/api/v3/aggTrades?symbol=${sym}&limit=1000`;
+      const base = venue === 'binance' ? `https://fapi.binance.com/fapi/v1/aggTrades?symbol=${sym}&limit=1000` : `https://data-api.binance.vision/api/v3/aggTrades?symbol=${sym}&limit=1000`;
       return {
         venue, bucket: venue === 'binance' ? 'binance-fapi' : 'binance-api', mode: 'forward', ordered: true, pageRows: 1000,
         // USD-M: weight 20 of 2,400 a minute; spot: 4 of 6,000.

@@ -164,7 +164,7 @@ export const MARKET_LISTS: Readonly<Record<CoinVenue, { urls: { url: string; ini
       ? [rowOf('binance', usdt(text(at(t, 'symbol'))), { symbol: text(at(t, 'symbol')) }, num(at(t, 'lastPrice')), num(at(t, 'quoteVolume')))] : []).filter(r => r !== null),
   },
   binancespot: {
-    urls: [{ url: 'https://api.binance.com/api/v3/ticker/24hr?type=MINI' }],
+    urls: [{ url: 'https://data-api.binance.vision/api/v3/ticker/24hr?type=MINI' }],
     read: ([tickers], now) => list(tickers).flatMap(t => num(at(t, 'closeTime')) > now - DAY_MS && num(at(t, 'quoteVolume')) > 0
       ? [rowOf('binancespot', usdt(text(at(t, 'symbol'))), { symbol: text(at(t, 'symbol')) }, num(at(t, 'lastPrice')), num(at(t, 'quoteVolume')))] : []).filter(r => r !== null),
   },

@@ -58,11 +58,11 @@ test('Binance spot manager filters streams/symbols, hydrates exchangeInfo, and k
   const tradeSocket = defined(fake.sockets.find(item => item.spec.id === 'binance-markPrice'));
   const aggregateTradeSocket = defined(fake.sockets.find(item => item.spec.id === 'binance-trades'));
   const klineSocket = defined(fake.sockets.find(item => item.spec.id === 'binance-kline'));
-  assert.match(defined(depthSocket.spec.request.url), /stream\.binance\.com:9443\/ws\/btcusdt@depth@100ms$/);
+  assert.match(defined(depthSocket.spec.request.url), /data-stream\.binance\.vision\/ws\/btcusdt@depth@100ms$/);
   assert.equal(depthSocket.spec.request.stream, 'btcusdt@depth@100ms');
   assert.equal(tradeSocket.spec.request.stream, 'btcusdt@trade');
   assert.equal(aggregateTradeSocket.spec.request.stream, 'btcusdt@aggTrade');
-  assert.match(defined(aggregateTradeSocket.spec.request.url), /stream\.binance\.com:9443\/ws\/btcusdt@aggTrade$/);
+  assert.match(defined(aggregateTradeSocket.spec.request.url), /data-stream\.binance\.vision\/ws\/btcusdt@aggTrade$/);
   assert.equal(klineSocket.spec.request.stream, 'btcusdt@kline_1m');
 
   const metadata = defined(messages.find(item => item.id === 'binance-metadata')?.message);

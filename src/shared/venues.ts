@@ -4,6 +4,7 @@ import { farSource } from './far-book.ts';
 import { FullBook, fullSnapshotUrl, fullTopic, parseFullDelta, parseFullSnapshot, type FullAction, type SnapshotResult } from './bybit-full-book.ts';
 import { BookSide } from './book-side.ts';
 import { hyperliquidBookStep, hyperliquidLevelBounds } from '../analytics/hyperliquid-bounds.mts';
+import { BINANCE_SPOT_MARKET_REST, BINANCE_SPOT_MARKET_WS_ORIGIN, binanceSpotStream, binanceTopDepthUrl, binanceTopLevels, bybitCappedFrame, bybitCappedTopic, locationBlocked } from './venue-reach.ts';
 
 /**
  * The venues the browser connects to itself: public order-book and trade feeds for one coin (BTC unless the page was opened on another).
@@ -32,7 +33,7 @@ abstract class TradeFeed extends MarketBook {
 
 // ---- Binance ------------------------------------------------------------------------------------------------------------------------
 
-/** Binance aggregate trades. The two markets differ only by address: spot on stream.binance.com, USD-M futures on the /market path (the legacy /ws path still serves depth but is silent for aggTrade and markPrice). */
+/** Binance aggregate trades. Spot uses the market-data host (`data-stream.binance.vision`); USD-M futures use the /market path (the legacy /ws path still serves depth but is silent for aggTrade and markPrice). */
 abstract class BinanceTrades extends TradeFeed {
   onMessage(text: string) {
     const m = JSON.parse(text) as Record<string, unknown>;
@@ -47,7 +48,7 @@ abstract class BinanceTrades extends TradeFeed {
 export class BinanceSpotTrades extends BinanceTrades {
   readonly id = 'binancespot'; readonly name = 'Binance spot'; readonly quote = 'USDT'; readonly marketType = 'spot' as const;
   constructor(market: Market = btc('binancespot')) { super(market); }
-  protected url() { return `wss://stream.binance.com:9443/ws/${this.symbol.toLowerCase()}@aggTrade`; }
+  protected url() { return binanceSpotStream(`${this.symbol.toLowerCase()}@aggTrade`); }
   protected open() { /* the stream is chosen by the address */ }
 }
 export class BinancePerpTrades extends BinanceTrades {
@@ -84,21 +85,29 @@ export class BinancePerpConnector extends MarketBook {
   readonly id = 'binance'; readonly name = 'Binance'; readonly quote = 'USDT'; readonly marketType = 'perpetual' as const;
   constructor(market: Market = btc('binance')) { super(market); }
   #lastUpdateId = 0; #prevU = 0; #synced = false; #buffer: Record<string, unknown>[] = [];
+  /** Set once the REST snapshot is refused for this location. The next socket is the top-20 stream, which needs no snapshot. */
+  #partial = false;
   /** The connection a snapshot request is in flight for (-1: none), so one connection asks once and a retired one's answer is not taken for the next one's (as in the spot connector). */
   #loadingFor = -1;
-  protected url() { return `wss://fstream.binance.com/public/ws/${this.symbol.toLowerCase()}@depth@100ms`; }
-  protected open() { void this.#snapshot(); }
+  protected url() { return this.#partial ? binanceTopDepthUrl(this.symbol) : `wss://fstream.binance.com/public/ws/${this.symbol.toLowerCase()}@depth@100ms`; }
+  protected open() { if (!this.#partial) void this.#snapshot(); }
+  override bookDetail(): string | null { return this.#partial ? 'top 20 levels (futures REST geo-blocked)' : null; }
   async #snapshot(): Promise<void> {
     const generation = this.generation;
     if (this.#loadingFor === generation) return; this.#loadingFor = generation;
     try {
       const response = await fetch(`https://fapi.binance.com/fapi/v1/depth?symbol=${this.symbol}&limit=1000`, { signal: AbortSignal.timeout(10_000) });
-      if (!response.ok) throw new Error(`snapshot HTTP ${response.status}`);
+      if (!response.ok) {
+        const text = await response.text().catch(() => '');
+        // 451 (and a country-block 403) means the diff book can never sync. Reconnect on the top-20 stream instead of retrying the same snapshot.
+        if (locationBlocked(response.status, text)) { this.#partial = true; this.fail('futures REST geo-blocked; using the top-20 book'); return; }
+        throw new Error(`snapshot HTTP ${response.status}`);
+      }
       const body = this.record(await response.json()); if (!body) throw new Error('snapshot not an object');
       // An answer for a connection that has since ended or been replaced would put the new one on a book from another moment and call it live.
       if (generation !== this.generation) return;
       this.seed(num(body.lastUpdateId), this.rows(body.bids), this.rows(body.asks));
-    } catch (error) { if (generation === this.generation) this.fail(`snapshot failed: ${error instanceof Error ? error.message : String(error)}`.slice(0, 160)); }
+    } catch (error) { if (generation === this.generation && !this.#partial) this.fail(`snapshot failed: ${error instanceof Error ? error.message : String(error)}`.slice(0, 160)); }
     finally { if (this.#loadingFor === generation) this.#loadingFor = -1; }
   }
   /** Install the REST snapshot and replay the diff events buffered while it loaded. */
@@ -110,6 +119,12 @@ export class BinancePerpConnector extends MarketBook {
   }
   onMessage(text: string) {
     const e = this.record(JSON.parse(text)); if (!e || e.e !== 'depthUpdate') return;
+    if (this.#partial) {
+      const top = binanceTopLevels(e);
+      if (!top) return;
+      this.replace(this.bids, top.bids); this.replace(this.asks, top.asks); this.touch();
+      return;
+    }
     if (!this.#lastUpdateId) { this.#buffer.push(e); if (this.#buffer.length > 5_000) this.fail('snapshot never arrived'); return; }
     this.#event(e);
   }
@@ -164,6 +179,9 @@ abstract class BybitBook extends MarketBook {
   /** The snapshot request out (its connection and epoch: one at a time), and the pause before the next after one that could not be used. */
   #asking: { generation: number; epoch: number } | null = null;
   #pause = 0; #retry: ReturnType<typeof setTimeout> | null = null;
+  /** Set when the full-book REST snapshot is refused for this location. The socket then keeps `orderbook.1000` (200 on spot). */
+  #capped = false; #cappedLive = false; #cappedU = 0;
+  #send: ((payload: unknown) => void) | null = null;
   /** The last traded price and when it came (what a refresh is judged at), and when the frontiers were last looked at. */
   #lastPrice = 0; #lastPriceAt = 0; #lookedAt = 0;
   /**
@@ -175,15 +193,17 @@ abstract class BybitBook extends MarketBook {
   /** Topics this market subscribes that carry open interest: the perpetual's ticker (spot has none). */
   protected oiTopics(): string[] { return []; }
   protected open(send: (p: unknown) => void) {
+    this.#send = send;
     const s = this.symbol;
     const liveness = this.category === 'spot' && !this.bookRead ? [`tickers.${s}`] : [];
-    send({ op: 'subscribe', args: [...(this.bookRead ? [fullTopic(s)] : []), `publicTrade.${s}`, ...(this.category === 'linear' ? [`allLiquidation.${s}`] : []), ...this.oiTopics(), ...liveness] });
+    const capped = this.#capped && this.bookRead ? [bybitCappedTopic(this.category, this.symbol)] : [];
+    send({ op: 'subscribe', args: [...(this.bookRead && !this.#capped ? [fullTopic(s)] : []), ...capped, `publicTrade.${s}`, ...(this.category === 'linear' ? [`allLiquidation.${s}`] : []), ...this.oiTopics(), ...liveness] });
     this.#bookFrameAt = Date.now();
-    if (this.bookRead) this.#later(BYBIT_SNAPSHOT_FIRST_MS);
+    if (this.bookRead && !this.#capped) this.#later(BYBIT_SNAPSHOT_FIRST_MS);
   }
   override keepalive() { return { everyMs: 20_000, frame: () => ({ op: 'ping' }) }; }
   /** Drawn only while synchronised and fresh by its own deltas (a quiet book's empty ones included): trades say nothing about the book. */
-  protected override bookReady(now: number): boolean { return this.#full.live && now - this.#full.appliedAt <= BYBIT_BOOK_STALL_MS; }
+  protected override bookReady(now: number): boolean { return this.#capped ? this.#cappedLive : this.#full.live && now - this.#full.appliedAt <= BYBIT_BOOK_STALL_MS; }
   protected override bookEpoch(): number { return this.#full.coverageEpoch; }
   /**
    * The book channel has stopped: no frame of its topic (not even a quiet book's empty one) for `BYBIT_BOOK_STALL_MS`, while the book
@@ -194,6 +214,7 @@ abstract class BybitBook extends MarketBook {
     if (this.bookRead && this.state === 'live' && now - this.#bookFrameAt > BYBIT_BOOK_STALL_MS) this.fail(`book silent ${Math.round(BYBIT_BOOK_STALL_MS / 1000)} s`);
   }
   override bookDetail(): string | null {
+    if (this.#capped) return this.#cappedLive ? `${this.category === 'spot' ? '200' : '1,000'}-level book (full-depth REST geo-blocked)` : 'full-depth REST geo-blocked; loading the capped book';
     if (!this.bookRead || this.#full.live) return null;
     return this.#full.lastFault ? `book re-synchronising (${this.#full.lastFault})` : 'loading the full book';
   }
@@ -202,7 +223,24 @@ abstract class BybitBook extends MarketBook {
     // A refused subscription is a broken connection (an unknown symbol, a topic the venue no longer serves): retried with backoff.
     if (m.op === 'subscribe') { if (m.success === false) this.fail(`subscription refused: ${String(m.ret_msg ?? '')}`.slice(0, 160)); return; }
     const topic = String(m.topic ?? '');
+    const capped = bybitCappedFrame(m, this.symbol);
+    if (capped && this.#capped && this.bookRead) {
+      if (capped.type === 'snapshot') {
+        this.replace(this.bids, capped.bids); this.replace(this.asks, capped.asks);
+        this.#cappedU = capped.u; this.#cappedLive = true; this.#bookFrameAt = Date.now(); this.touch();
+        return;
+      }
+      if (!this.#cappedLive || capped.u !== this.#cappedU + 1) {
+        this.#cappedLive = false;
+        this.#send?.({ op: 'subscribe', args: [bybitCappedTopic(this.category, this.symbol)] });
+        return;
+      }
+      this.apply(this.bids, capped.bids); this.apply(this.asks, capped.asks);
+      this.#cappedU = capped.u; this.#bookFrameAt = Date.now(); this.touch();
+      return;
+    }
     if (topic === fullTopic(this.symbol)) {
+      if (this.#capped) { this.alive(); return; }
       if (!this.bookRead) return;
       const delta = parseFullDelta(m, this.symbol), now = Date.now();
       const progress = this.#full.progressAt, action = delta === 'bad' ? this.#full.fault('unreadable book frame', now) : delta ? this.#full.delta(delta, now) : 'none';
@@ -250,11 +288,19 @@ abstract class BybitBook extends MarketBook {
   protected override reset() {
     super.reset(); this.#full.reset(); this.#sides();
     this.#asking = null; this.#pause = 0; this.#lastPrice = 0; this.#lastPriceAt = 0; this.#lookedAt = 0; this.#bookFrameAt = Date.now();
+    this.#cappedLive = false; this.#cappedU = 0;
     if (this.#retry) clearTimeout(this.#retry); this.#retry = null;
   }
 
   /** The book's sides are the full book's (replaced whole when a snapshot seeds or a refresh swaps in). */
   #sides(): void { if (this.bids !== this.#full.bids || this.asks !== this.#full.asks) { this.bids = this.#full.bids; this.asks = this.#full.asks; } }
+  /** Drop the REST full book and subscribe the websocket book that carries its own snapshot. */
+  #engageCappedBook(): void {
+    if (this.#capped) return;
+    this.#capped = true; this.#cappedLive = false;
+    this.#full.lastFault = 'full-depth REST geo-blocked';
+    this.#send?.({ op: 'subscribe', args: [bybitCappedTopic(this.category, this.symbol)] });
+  }
   #act(action: FullAction): void {
     if (action === 'snapshot') this.#ask();
     else if (action === 'reconnect') this.fail(`book: ${this.#full.lastFault ?? 'numbering broken'} (three times in a minute)`.slice(0, 160));
@@ -293,7 +339,11 @@ abstract class BybitBook extends MarketBook {
     try {
       // A plain GET without credentials: the answer is public, and a credentialed request would need more of the venue's CORS answer.
       const response = await fetch(fullSnapshotUrl(this.category, this.symbol), { credentials: 'omit', signal: AbortSignal.timeout(BYBIT_SNAPSHOT_TIMEOUT_MS) });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      if (!response.ok) {
+        const text = await response.text().catch(() => '');
+        if (locationBlocked(response.status, text)) { this.#engageCappedBook(); return; }
+        throw new Error(`HTTP ${response.status}`);
+      }
       const body: unknown = await response.json();
       if (generation !== this.generation) return;
       const snapshot = parseFullSnapshot(body, this.symbol);
@@ -304,7 +354,7 @@ abstract class BybitBook extends MarketBook {
     } finally {
       if (this.#asking?.generation === generation && this.#asking.epoch === epoch) this.#asking = null;
     }
-    if (generation !== this.generation || this.state === 'stopped') return;
+    if (this.#capped || generation !== this.generation || this.state === 'stopped') return;
     if (refresh) {
       // 'rejected' and 'unchanged' already paused the next refresh; 'wait' finishes once the book reaches the snapshot.
       if (result === 'failed') this.#full.failRefresh(Date.now(), epoch);
@@ -668,7 +718,7 @@ export class BinanceSpotBook extends BinanceDiffDepthConnector {
   declare protected readonly market: Market;
   constructor(market: Market = btc('binancespot')) { super(market); }
   get symbol(): string { return this.market.symbol; }
-  protected readonly wsBase = 'wss://stream.binance.com:9443'; protected readonly restBase = 'https://api.binance.com';
+  protected readonly wsBase = BINANCE_SPOT_MARKET_WS_ORIGIN; protected readonly restBase = BINANCE_SPOT_MARKET_REST;
   protected override readonly snapshotLimit = 5000;
 }
 
@@ -704,7 +754,7 @@ const VENUE_SPECS: readonly (Omit<BrowserVenue, 'listed' | 'make'> & { id: Marke
   { id: 'bitget', name: 'Bitget', kind: 'perp', recommended: true, probe: { url: 'https://api.bitget.com/api/v2/public/time' }, make: m => ({ book: new BitgetConnector(m), feeds: [] }) },
   { id: 'hyperliquid', name: 'Hyperliquid', kind: 'perp', recommended: true, probe: { url: 'https://api.hyperliquid.xyz/info', init: { ...POST_JSON, body: JSON.stringify({ type: 'l2Book', coin: 'BTC' }) } }, make: m => ({ book: new HyperliquidConnector(m), feeds: [] }) },
   { id: 'deribit', name: 'Deribit', kind: 'perp', recommended: true, probe: { url: 'https://www.deribit.com/api/v2/public/get_time' }, make: m => ({ book: new DeribitConnector(m), feeds: [] }) },
-  { id: 'binancespot', name: 'Binance spot', kind: 'spot', recommended: true, probe: { url: 'https://api.binance.com/api/v3/ping' }, make: m => ({ book: new BinanceSpotBook(m), feeds: [new BinanceSpotTrades(m)] }) },
+  { id: 'binancespot', name: 'Binance spot', kind: 'spot', recommended: true, probe: { url: `${BINANCE_SPOT_MARKET_REST}/api/v3/ping` }, make: m => ({ book: new BinanceSpotBook(m), feeds: [new BinanceSpotTrades(m)] }) },
   { id: 'coinbase', name: 'Coinbase', kind: 'spot', recommended: true, probe: { url: 'https://api.exchange.coinbase.com/time' }, make: m => ({ book: new CoinbaseConnector(m), feeds: [] }) },
   { id: 'bybitspot', name: 'Bybit spot', kind: 'spot', recommended: true, probe: { url: 'https://api.bybit.com/v5/market/time' }, make: m => ({ book: new BybitSpotConnector(m), feeds: [] }) },
   { id: 'okxspot', name: 'OKX spot', kind: 'spot', recommended: true, probe: { url: 'https://www.okx.com/api/v5/public/time' }, make: m => ({ book: new OkxSpotConnector(m), feeds: [] }) },
