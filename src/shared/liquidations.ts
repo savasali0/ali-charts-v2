@@ -112,6 +112,23 @@ export class LiquidationStream {
     return added;
   }
 
+  /** Rows already placed (history arriving late): kept as stored, including a bankruptcy row's draw price. */
+  adopt(rows: readonly Liquidation[]): Liquidation[] {
+    const added: Liquidation[] = [];
+    for (const row of rows) {
+      if (!row.id || !(row.price > 0) || !(row.usd >= this.floorUsd) || (row.side !== 'long' && row.side !== 'short')) continue;
+      const key = liquidationKey(row);
+      if (this.#seen.has(key)) continue;
+      this.#seen.add(key);
+      added.push(row); this.#unsaved.push(row);
+    }
+    added.sort((a, b) => a.t - b.t);
+    for (const row of added) { this.#recent.push(row); this.#fresh.push(row); }
+    if (added.length) this.#recent.sort((a, b) => a.t - b.t);
+    if (this.#recent.length > MEMORY_MAX) this.#recent.splice(0, this.#recent.length - MEMORY_MAX);
+    return added;
+  }
+
   /** Liquidations added since the last call, for broadcasting. */
   takeFresh(): Liquidation[] { return this.#fresh.splice(0); }
 

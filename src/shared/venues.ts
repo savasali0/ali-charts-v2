@@ -192,7 +192,7 @@ abstract class BybitBook extends MarketBook {
   #asking: { generation: number; epoch: number } | null = null;
   #pause = 0; #retry: ReturnType<typeof setTimeout> | null = null;
   /** Set when the full-book REST snapshot is refused for this location. The socket then keeps `orderbook.1000` (200 on spot). */
-  #capped = false; #cappedLive = false; #cappedU = 0;
+  #capped = false; #cappedLive = false; #cappedU = 0; #cappedAsked = false;
   #send: ((payload: unknown) => void) | null = null;
   /** The last traded price and when it came (what a refresh is judged at), and when the frontiers were last looked at. */
   #lastPrice = 0; #lastPriceAt = 0; #lookedAt = 0;
@@ -239,12 +239,12 @@ abstract class BybitBook extends MarketBook {
     if (capped && this.#capped && this.bookRead) {
       if (capped.type === 'snapshot') {
         this.replace(this.bids, capped.bids); this.replace(this.asks, capped.asks);
-        this.#cappedU = capped.u; this.#cappedLive = true; this.#bookFrameAt = Date.now(); this.touch();
+        this.#cappedU = capped.u; this.#cappedLive = true; this.#cappedAsked = false; this.#bookFrameAt = Date.now(); this.touch();
         return;
       }
       if (!this.#cappedLive || capped.u !== this.#cappedU + 1) {
         this.#cappedLive = false;
-        this.#send?.({ op: 'subscribe', args: [bybitCappedTopic(this.category, this.symbol)] });
+        if (!this.#cappedAsked) { this.#cappedAsked = true; this.#send?.({ op: 'subscribe', args: [bybitCappedTopic(this.category, this.symbol)] }); }
         return;
       }
       this.apply(this.bids, capped.bids); this.apply(this.asks, capped.asks);
@@ -300,7 +300,7 @@ abstract class BybitBook extends MarketBook {
   protected override reset() {
     super.reset(); this.#full.reset(); this.#sides();
     this.#asking = null; this.#pause = 0; this.#lastPrice = 0; this.#lastPriceAt = 0; this.#lookedAt = 0; this.#bookFrameAt = Date.now();
-    this.#cappedLive = false; this.#cappedU = 0;
+    this.#cappedLive = false; this.#cappedU = 0; this.#cappedAsked = false;
     if (this.#retry) clearTimeout(this.#retry); this.#retry = null;
   }
 
@@ -309,8 +309,9 @@ abstract class BybitBook extends MarketBook {
   /** Drop the REST full book and subscribe the websocket book that carries its own snapshot. */
   #engageCappedBook(): void {
     if (this.#capped) return;
-    this.#capped = true; this.#cappedLive = false;
+    this.#capped = true; this.#cappedLive = false; this.#cappedAsked = true;
     this.#full.lastFault = 'full-depth REST geo-blocked';
+    this.#send?.({ op: 'unsubscribe', args: [fullTopic(this.symbol)] });
     this.#send?.({ op: 'subscribe', args: [bybitCappedTopic(this.category, this.symbol)] });
   }
   #act(action: FullAction): void {

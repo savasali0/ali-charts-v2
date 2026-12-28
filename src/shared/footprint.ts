@@ -486,7 +486,9 @@ export class FootprintRecorder {
   adopt(rows: readonly FootprintMinuteRow[]): { inst: string; t: number }[] {
     const taken: { inst: string; t: number }[] = [];
     for (const row of rows) {
-      if (this.holds(row.inst, row.t)) continue;
+      const held = this.#sums.get(row.inst)?.get(row.t);
+      const incoming = row.bins.reduce((sum, bin) => sum + (bin[1] ?? 0) + (bin[2] ?? 0), 0);
+      if (held && held.buy + held.sell >= incoming) continue;
       if (!this.#steps.has(row.inst)) this.#steps.set(row.inst, row.step);
       else if (this.#steps.get(row.inst) !== row.step) continue;
       const stats = current(row.stats);

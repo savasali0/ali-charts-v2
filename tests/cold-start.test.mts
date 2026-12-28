@@ -5,6 +5,10 @@ import { binanceFuturesMirror } from '../src/shared/venue-reach.ts';
 import { okxLiquidationUrl, okxUnderlying, parseOkxLiquidations } from '../src/shared/liquidation-backfill.ts';
 import { BitgetLiquidations } from '../src/shared/venues.ts';
 import { parseVisionAggTrades, parseVisionMetrics, visionDays, visionAggTradesUrl } from '../src/shared/binance-vision.ts';
+import { barAbsorbed } from '../src/shared/bar-flow.ts';
+import { LiquidationStream } from '../src/shared/liquidations.ts';
+import { buildBinanceSubscription, normalizeBinanceTopDepth } from '../src/adapters/binance.mts';
+import { locationBlocked, locationBlockedError } from '../src/shared/venue-reach.ts';
 import { historyUrl } from '../src/app/history-url.ts';
 import type { LiquidationEvent } from '../src/shared/liquidations.ts';
 
@@ -70,6 +74,33 @@ test('vision daily files cover completed days only, and parse aggTrades and open
   const oi = parseVisionMetrics('create_time,symbol,sum_open_interest\n2026-12-27 03:05:00,BTCUSDT,10\n');
   assert.equal(oi[0]?.base, 10);
   assert.equal(oi[0]?.t, Date.parse('2026-12-27T03:05:00Z'));
+});
+
+test('a trend bar that closes with its takers is not absorption, and a bar that fails to follow is', () => {
+  // Buyers lifted the close well off the open: the flow was followed.
+  assert.equal(barAbsorbed(100, 110, 99, 108, 40), false);
+  // Heavy buying, close back at the open: buyers absorbed.
+  assert.equal(barAbsorbed(100, 110, 99, 100.5, 40), true);
+  // Heavy selling, close above the open: sellers absorbed.
+  assert.equal(barAbsorbed(100, 101, 90, 100.5, -40), true);
+  // Heavy selling that closed lower followed the sellers.
+  assert.equal(barAbsorbed(100, 101, 90, 92, -40), false);
+});
+
+test('a late liquidation keeps the draw price the history already chose', () => {
+  const stream = new LiquidationStream(null, () => 1_700_000_000_000, 86_400_000, 100);
+  stream.adopt([{ t: 1_700_000_000_000, id: 'bybit:BTCUSDT', side: 'long', price: 50_000, usd: 1_000, reported: 49_850, kind: 'bankruptcy' }]);
+  const rows = stream.query(1_699_999_000_000, 1_700_000_100_000, 100);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0]?.price, 50_000);
+  assert.equal(rows[0]?.reported, 49_850);
+});
+
+test('Binance top-of-book subscription and COIN-M symbol check', () => {
+  assert.equal(buildBinanceSubscription('depth20', { symbol: 'BTCUSDT' }).url, 'wss://fstream.binance.com/public/ws/btcusdt@depth20@100ms');
+  assert.throws(() => normalizeBinanceTopDepth({ e: 'depthUpdate', E: 1, s: 'ETHUSD_PERP', u: 12, b: [['100', '2']], a: [['101', '1']] }, { symbol: 'BTCUSD_PERP', family: 'coinm', receivedAt: 1 }), /symbol mismatch/);
+  assert.equal(locationBlocked(403, 'not eligible for this product'), false);
+  assert.equal(locationBlockedError({ status: 403, message: 'HTTP 403', body: 'block access from your country' }), true);
 });
 
 test('gold, NAS100 and EURUSD read the Mac history folder, and a public coin still uses the history service', () => {

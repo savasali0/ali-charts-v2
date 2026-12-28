@@ -1905,7 +1905,7 @@ export class LiveFeedManager {
       return message;
     } catch (error) {
       if (!isCurrent()) return null;
-      const blocked = marketType !== 'spot' && locationBlockedError(error);
+      const blocked = marketType !== 'spot' && family !== 'coinm' && locationBlockedError(error);
       if (blocked) {
         const snap = await binanceDepthOverSocket(String(symbol ?? 'BTCUSDT'));
         if (!isCurrent()) return null;
@@ -1930,10 +1930,13 @@ export class LiveFeedManager {
   /** Point the Binance depth socket at `@depth20` after the REST snapshot is refused for this location. */
   #degradeBinanceDepth(symbol: string): void {
     const spec = this.specs.get('binance-depth');
-    if (!spec || spec.binanceTop || spec.marketType === 'spot') return;
+    if (!spec || spec.binanceTop || spec.marketType === 'spot' || spec.family === 'coinm') return;
     spec.binanceTop = true;
     const stream = `${symbol.toLowerCase()}@depth20@100ms`;
     spec.request = { ...spec.request, url: `wss://fstream.binance.com/public/ws/${stream}`, stream };
+    // The diff-depth socket already open would otherwise keep delivering deltas that the top-book decoder would misread.
+    const feed = this.feeds.get('binance-depth');
+    if (feed) { feed.retired = true; this.#releaseTransport(feed); this.#scheduleReconnect('binance-depth'); }
   }
 
   /** Fetch a bounded public OHLC window and emit normalized history rows. */

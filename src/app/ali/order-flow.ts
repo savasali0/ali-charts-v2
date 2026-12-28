@@ -12,7 +12,7 @@ import { prefs, setPrefs, OF_PRESETS, OF_DEFAULTS, OF_COUNTS, type OfPrefs, type
 import type { HlwFeed } from './hl-wallets.ts';
 import { dialog, h, row, section, note, checkRow, numberBox, presetPicker, segmented, type PresetChoice } from './ui.ts';
 import { binanceFuturesMirror, binanceFuturesRest, locationBlocked, noteFuturesRestBlocked } from '../../shared/venue-reach.ts';
-import { absorbedUsd } from '../../shared/bar-flow.ts';
+import { absorbedUsd, barAbsorbed } from '../../shared/bar-flow.ts';
 
 /** Binance futures klines, retrying `www.binance.com` when `fapi.binance.com` answers a location block. */
 async function binanceKlines(url: string): Promise<unknown> {
@@ -331,10 +331,11 @@ function klParts(bars: readonly Kl[], sub: readonly Kl[], price: number, nBars: 
   let abs = 0; const absorption: OfAbsorption[] = [];
   for (const k of bars) {
     const d = 2 * k[6] - k[5]; if (k[5] < heavy || !(k[5] > 0) || Math.abs(d) / k[5] < 0.12) continue;
-    const mv = k[4] - k[1], range = Math.max(1e-9, k[2] - k[3]);
-    if (Math.sign(mv) !== Math.sign(d) || Math.abs(mv) < range * 0.2) {
-      abs += d < 0 ? 0.3 : -0.3;
-      absorption.push({ who: d < 0 ? 'Sellers' : 'Buyers', px: d < 0 ? k[3] + range * 0.25 : k[2] - range * 0.25, usd: absorbedUsd(d < 0 ? 'Sellers' : 'Buyers', k[5], k[6], k[4]), t: k[0], secs: 0, volX: medV > 0 ? k[5] / medV : 1, share: Math.abs(d) / k[5], tf: '' });
+    const range = Math.max(1e-9, k[2] - k[3]);
+    if (barAbsorbed(k[1], k[2], k[3], k[4], d)) {
+      const volX = medV > 0 ? k[5] / medV : 1;
+      abs += (d < 0 ? 0.15 : -0.15) * Math.min(2.5, volX);
+      absorption.push({ who: d < 0 ? 'Sellers' : 'Buyers', px: d < 0 ? k[3] + range * 0.25 : k[2] - range * 0.25, usd: absorbedUsd(d < 0 ? 'Sellers' : 'Buyers', k[5], k[6], k[4]), t: k[0], secs: 0, volX, share: Math.abs(d) / k[5], tf: '' });
     }
   }
   return { delta, gross, dp, ps, cvd, div, abs: clamp(abs), absorption };
@@ -384,12 +385,14 @@ export class OrderFlowEngine {
 
   /** Forget what was carried between reads (a replay started, stepped back or ended: what was held belongs to another moment). */
   reset(): void { this.#walls.clear(); this.#pulls = []; this.#bookHist = []; this.#held.clear(); this.#lv = []; this.#nextLv = null; this.#calib.clear(); this.#typical.clear(); this.#lastAt = 0; }
-  #lastAt = 0;
+  #lastAt = 0; #sym = '';
   run(p: OfPrefs = prefs().of): OfResult | null {
     const s = this.src.state(), replay = this.src.replay?.() ?? false;
     const now = replay ? this.src.now?.() ?? Date.now() : Date.now(), nowSec = Math.floor(now / 1000);
-    // A step back (or a replay that ended) reads from scratch: smoothing and sticky levels only carry forward in time.
-    if (now < this.#lastAt || (this.result && !!this.result.replay !== replay)) this.reset();
+    // A step back, a replay that ended, or another symbol: what was held belongs to the previous read.
+    const sym = this.src.symbol() ?? '';
+    if (now < this.#lastAt || (this.result && !!this.result.replay !== replay) || (this.#sym && sym !== this.#sym)) this.reset();
+    this.#sym = sym;
     this.#lastAt = now;
     const price = s.mark.price || s.candles[s.candles.length - 1]?.[4] || 0;
     if (!(price > 0) || s.candles.length < 20) return this.result = null;
@@ -895,7 +898,7 @@ export function renderOfPanel(box: HTMLElement, r: OfResult | null, compact: boo
     return fold(`abs:${t.id}`, t.label, sum, () => t.absorption.length ? t.absorption.map(absEvent) : [h('small', 'ai-of-dim', `No heavy one-sided ${t.label} bar was absorbed in the last ${span(t.winSec)}.`)], `ai-of-tf${t.id === r.primary ? ' primary' : ''}`);
   });
   const absBox = fold('abs', 'Absorption', latest ? `${latest.who} absorbed · ${fmtPrice(latest.px)} · ${latest.tf} · ${ago((r.at - latest.t) / 1000)}` : 'none lately', () => [
-    h('small', 'ai-of-dim', 'A heavy, one-sided bar of market orders whose price did not go its way: resting orders took it all. Sellers absorbed = bids holding (bullish while it holds); buyers absorbed = offers holding (bearish). It is one input of each row\'s bias (Why shows its points).'), ...absRows]);
+    h('small', 'ai-of-dim', 'A heavy, one-sided bar of market orders whose close did not travel with the takers: resting orders took it. Sellers absorbed = bids holding (bullish while it holds); buyers absorbed = offers holding (bearish). A trend bar that closed with its flow is left out. These are bar reads; the chart\'s Absorption indicator marks the tape\'s own bursts, so it can show marks while every row here says none. It is one input of each row\'s bias (Why shows its points).'), ...absRows]);
   // ---- imbalance ----
   const imb = fold('imb', 'Imbalance', r.imbalance.side === 'even' ? 'balanced' : `${r.imbalance.side === 'bid' ? 'buyers' : 'sellers'} ${r.imbalance.ratio.toFixed(1)}×`, () => [h('small', 'ai-of-line', r.imbalance.summary), ...r.imbalance.detail.map(t => h('small', 'ai-of-dim', t))]);
   // ---- liquidity ----

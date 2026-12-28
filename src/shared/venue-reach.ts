@@ -71,14 +71,14 @@ export function bybitCappedTopic(category: 'linear' | 'spot' | 'inverse', symbol
 export function locationBlocked(status: number, body = ''): boolean {
   if (status === 451) return true;
   if (status !== 403) return false;
-  return /restricted location|block access from your country|eligibility/i.test(body);
+  return /restricted location|block access from your country/i.test(body);
 }
 
 /** The same test for an error a REST client already threw (`status` plus `message`). */
 export function locationBlockedError(error: unknown): boolean {
-  const record = error !== null && typeof error === 'object' ? error as { status?: unknown; statusCode?: unknown; message?: unknown } : null;
+  const record = error !== null && typeof error === 'object' ? error as { status?: unknown; statusCode?: unknown; message?: unknown; body?: unknown } : null;
   const status = Number(record?.status ?? record?.statusCode);
-  const message = error instanceof Error ? error.message : typeof record?.message === 'string' ? record.message : '';
+  const message = [error instanceof Error ? error.message : typeof record?.message === 'string' ? record.message : '', typeof record?.body === 'string' ? record.body : ''].join(' ');
   if (Number.isFinite(status) && locationBlocked(status, message)) return true;
   return /HTTP 451|restricted location|block access from your country/i.test(message);
 }

@@ -1066,7 +1066,7 @@ export class Shell {
  * Deribit report every one.
  */
 function liqLegend(s: { count: number; largest: number; sampled: boolean; venues: string[] }): { text: string; title: string } {
-  const title = 'Flames are sized against the largest liquidation in view, on their own scale (apart from the trade bubbles). Binance publishes only the largest liquidation per symbol each second, so its flames are a sample; Hyperliquid, Bybit, OKX and Deribit report every one.';
+  const title = 'Flames are sized against the largest liquidation in view, on their own scale (apart from the trade bubbles). Binance and Bitget publish only the largest liquidation per symbol each second, so those flames are a sample. Bybit, OKX and Deribit report every one. Hyperliquid publishes no executed-liquidation feed.';
   if (!s.count) return { text: 'none in view', title };
-  return { text: `${s.count} · max $${usd(s.largest)}${s.sampled ? ' · Binance sampled' : ''}`, title };
+  return { text: `${s.count} · max $${usd(s.largest)}${s.sampled ? ' · sampled venue' : ''}`, title };
 }

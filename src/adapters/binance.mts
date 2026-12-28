@@ -81,9 +81,9 @@ export function buildBinanceRequest(kind: string, { symbol, marketType = 'perpet
   return { url:`${baseUrl ?? marketBase(type, selectedFamily)}${endpointPath(type,kind,selectedFamily)}?${query}`, method:'GET', headers:{accept:'application/json'}, ...(kind === 'exchangeInfo' ? { responseClass: 'catalog' } : {}) };
 }
 export function buildBinanceSubscription(kind: string, { symbol, marketType = 'perpetual', family = 'usdm', interval = '1h' }: AdapterOptions = {}) {
-  const type = marketType === 'spot' ? 'spot' : 'perpetual', selectedFamily = binanceFamily(family, type); const lower = requireSymbol(symbol).toLowerCase(); const stream = kind === 'depth' ? `${lower}@depth@100ms` : kind === 'kline' ? `${lower}@kline_${interval}` : kind === 'markPrice' ? (type === 'spot' ? `${lower}@trade` : `${lower}@markPrice@1s`) : kind === 'aggTrade' ? `${lower}@aggTrade` : null;
+  const type = marketType === 'spot' ? 'spot' : 'perpetual', selectedFamily = binanceFamily(family, type); const lower = requireSymbol(symbol).toLowerCase(); const stream = kind === 'depth' ? `${lower}@depth@100ms` : kind === 'depth20' ? `${lower}@depth20@100ms` : kind === 'kline' ? `${lower}@kline_${interval}` : kind === 'markPrice' ? (type === 'spot' ? `${lower}@trade` : `${lower}@markPrice@1s`) : kind === 'aggTrade' ? `${lower}@aggTrade` : null;
   if (!stream) throw new RangeError(`Unsupported Binance subscription: ${kind}`);
-  const base = type === 'spot' ? BINANCE_SPOT_WS_URL : selectedFamily === 'coinm' ? BINANCE_COIN_FUTURES_WS_URL : kind === 'depth' ? BINANCE_FUTURES_WS_URL : BINANCE_FUTURES_MARKET_WS_URL;
+  const base = type === 'spot' ? BINANCE_SPOT_WS_URL : selectedFamily === 'coinm' ? BINANCE_COIN_FUTURES_WS_URL : kind === 'depth' || kind === 'depth20' ? BINANCE_FUTURES_WS_URL : BINANCE_FUTURES_MARKET_WS_URL;
   return { url:`${base}/${stream}`, stream };
 }
 function dataOf(payload: unknown) { return recordValue(payload)?.data ?? payload; }
@@ -116,6 +116,7 @@ export function normalizeBinanceTopDepth(payload: unknown, { symbol, marketType 
   if (!Array.isArray(bids) || !Array.isArray(asks)) throw new TypeError('Binance top depth bids/asks missing');
   const native = symbol ?? recordValue(data).s ?? 'BTCUSDT';
   const selectedFamily = binanceFamily(family, marketType);
+  if (selectedFamily === 'coinm' && String(recordValue(data).s ?? '').toUpperCase() !== requireSymbol(symbol ?? recordValue(data).s)) throw new TypeError('Binance COIN-M top depth symbol mismatch');
   return {
     kind: 'depthSnapshot' as const,
     instrumentId: binanceInstrumentId(native, marketType, selectedFamily),

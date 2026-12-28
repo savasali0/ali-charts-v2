@@ -538,7 +538,7 @@ export class Engine {
     this.footprints.adopt(rows.footprint);
     this.printStream.ingest(rows.prints.map(p => ({ instrumentId: p.id, tradeId: `${p.t}|${p.price}|${p.usd}`, side: p.side, price: p.price, notionalUsd: p.usd, sourceTimestamp: p.t, lo: p.lo, hi: p.hi, fills: p.n })), false);
     this.flows.adopt(rows.flow);
-    this.liquidationStream.ingest(rows.liquidations.map(l => ({ instrumentId: l.id, t: l.t, side: l.side, price: l.reported, amount: l.price > 0 ? l.usd / l.price : 0, notionalUsd: l.usd, kind: l.kind })));
+    this.liquidationStream.adopt(rows.liquidations);
     this.absorption.rememberHistory(rows.absorption, rows.absorptionMinutes);
     this.tradeCoverage.adopt(rows.coverage);
   }
