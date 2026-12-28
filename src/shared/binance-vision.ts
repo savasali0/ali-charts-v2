@@ -73,9 +73,10 @@ export async function fetchVisionAggTrades(symbol: string, from: number, to: num
   const out: HistoryTrade[] = [];
   for (const day of visionDays(from, to)) {
     const response = await fetch(visionAggTradesUrl(symbol, day), { signal: AbortSignal.timeout(60_000) });
-    if (!response.ok) continue;
+    if (response.status === 404) continue;
+    if (!response.ok) throw new Error(`Binance Vision agg trades HTTP ${response.status}`);
     const csv = await unzipFirst(new Uint8Array(await response.arrayBuffer()));
-    out.push(...parseVisionAggTrades(csv, from, to, unit));
+    for (const trade of parseVisionAggTrades(csv, from, to, unit)) out.push(trade);
   }
   return out;
 }
@@ -84,7 +85,8 @@ export async function fetchVisionOi(symbol: string, from: number, to: number): P
   const out: { t: number; base: number }[] = [];
   for (const day of visionDays(from, to)) {
     const response = await fetch(visionMetricsUrl(symbol, day), { signal: AbortSignal.timeout(20_000) });
-    if (!response.ok) continue;
+    if (response.status === 404) continue;
+    if (!response.ok) throw new Error(`Binance Vision metrics HTTP ${response.status}`);
     const csv = await unzipFirst(new Uint8Array(await response.arrayBuffer()));
     for (const row of parseVisionMetrics(csv)) if (row.t >= from && row.t <= to) out.push(row);
   }

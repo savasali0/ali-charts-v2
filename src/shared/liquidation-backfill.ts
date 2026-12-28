@@ -47,14 +47,22 @@ export async function fetchOkxLiquidations(opts: { symbol: string; instrumentId:
   for (let i = 0; i < pages; i++) {
     const response = await fetch(okxLiquidationUrl(uly, after), { signal: opts.signal ?? AbortSignal.timeout(10_000), cache: 'no-store' });
     if (!response.ok) break;
-    const rows = parseOkxLiquidations(await response.json().catch(() => null), opts.symbol, opts.instrumentId, opts.contract);
-    if (!rows || !rows.length) break;
+    const body = await response.json().catch(() => null);
+    const rows = parseOkxLiquidations(body, opts.symbol, opts.instrumentId, opts.contract);
+    if (!rows) break;
+    const page = body && typeof body === 'object' && Array.isArray((body as { data?: unknown }).data) ? (body as { data: unknown[] }).data.length : 0;
+    for (const row of rows) if (row.t >= opts.since) found.push(row);
     let oldest = Infinity;
-    for (const row of rows) {
-      if (row.t < oldest) oldest = row.t;
-      if (row.t >= opts.since) found.push(row);
+    for (const item of (body as { data: unknown[] }).data) {
+      const details = item && typeof item === 'object' ? (item as { details?: unknown }).details : null;
+      if (!Array.isArray(details)) continue;
+      for (const detail of details) {
+        const t = num(detail && typeof detail === 'object' ? (detail as { ts?: unknown }).ts : undefined);
+        if (t > 0 && t < oldest) oldest = t;
+      }
     }
-    if (!(oldest < Infinity) || oldest <= opts.since || rows.length < 20) break;
+    // Stop on the page OKX returned, not on how many details survived the filter for this contract.
+    if (page < 100 || !(oldest < Infinity) || oldest <= opts.since) break;
     after = oldest;
   }
   return found;

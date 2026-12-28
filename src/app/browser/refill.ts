@@ -17,32 +17,46 @@ export class Refill {
   #owed: { from: number; to: number }[] = [];
   #opened: number | null = null;
   #running: Promise<void> | null = null;
-  constructor(private readonly o: { engine: Engine; late: LateHours; kept: () => Recordings | null; url: string; hours: number; retentionMs: number; ready: Promise<void> }) {}
+  #retryAt = 0;
+  constructor(private readonly o: { engine: Engine; late: LateHours; kept: () => Recordings | null; url: string; hours: number; retentionMs: number; ready: Promise<void>; signal?: AbortSignal }) {}
 
   missed(from: number, to: number): boolean { this.#owed.push({ from, to }); this.again(); return true; }
-  again(): void { if (this.#owed.length || this.#opened !== null) this.#running ??= this.#run().finally(() => { this.#running = null; }); }
+  again(): void {
+    if (!(this.#owed.length || this.#opened !== null) || this.#running) return;
+    const wait = this.#retryAt - Date.now();
+    if (wait > 0) { this.#running = new Promise<void>(resolve => setTimeout(resolve, wait)).finally(() => { this.#running = null; this.again(); }); return; }
+    this.#running = this.#run().catch(error => { console.warn('recorded history: the refill stopped:', error); }).finally(() => { this.#running = null; if (this.#owed.length || this.#opened !== null) this.again(); });
+  }
   opened(at: number): void { this.#opened = at; this.again(); }
 
   async #run(): Promise<void> {
     await this.o.ready;
     const kept = this.o.kept(), opened = this.#opened;
     this.#opened = null;
+    let filled = false;
     try {
-      if (kept && opened !== null) {
+      if (!kept) { if (opened !== null) this.#opened = opened; this.#retryAt = Date.now() + 5_000; return; }
+      if (opened !== null) {
         const close = minuteOf(opened) + COLUMN_MS;
         const wait = close + OPENING_PUBLISHED_MS - Date.now();
         if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
         this.o.engine.beat();
-        if (!this.#owed.length) await this.#read(kept, minuteOf(opened) - 2 * COLUMN_MS);
+        if (!this.#owed.length) {
+          try { await this.#read(kept, minuteOf(opened) - 2 * COLUMN_MS); }
+          catch (error) { console.warn('recorded history: the opening minute could not be read:', error); this.#opened = opened; this.#retryAt = Date.now() + 30_000; return; }
+        }
       }
-      while (kept && this.#owed.length) {
+      while (this.#owed.length) {
         const stretches = this.#owed.splice(0);
         const from = Math.min(...stretches.map(s => s.from));
         try { await this.#read(kept, from); }
-        catch (error) { console.warn('recorded history: what the page missed could not be read:', error); this.#owed.unshift(...stretches); break; }
+        catch (error) { console.warn('recorded history: what the page missed could not be read:', error); this.#owed.unshift(...stretches); this.#retryAt = Date.now() + 30_000; return; }
       }
+      filled = true;
     } finally {
-      this.o.engine.refilledTo(minuteOf(Date.now()));
+      // A failed read must not close the gap: live trades in it would be dropped and the history would not replace them.
+      if (filled) this.o.engine.refilledTo(minuteOf(Date.now()));
+      else this.o.engine.releaseMissed();
       this.o.late.say();
     }
   }
@@ -54,12 +68,13 @@ export class Refill {
     for (let h = since; h < now; h += HOUR_MS) held.again.add(h);
     const epoch = kept.writeEpoch();
     const done = await importHistory({
-      url: this.o.url, held, since, now, budgetMs: 0,
+      url: this.o.url, held, since, now, budgetMs: 0, ...(this.o.signal ? { signal: this.o.signal } : {}),
       add: columns => this.o.late.addColumns(kept, columns),
       addRows: rows => this.o.late.addRows(kept, rows),
       landed: hour => this.o.late.landed(hour),
     });
     const total = done.rest ? await done.rest : done;
+    if (total.error || total.failed) throw new Error(total.error ?? `${total.failed} hours could not be read`);
     if (total.read.length) void kept.markImported(total.read, epoch);
   }
 }

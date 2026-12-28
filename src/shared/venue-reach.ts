@@ -22,7 +22,11 @@ export function binanceSpotStream(stream: string): string {
 /** Same path on Binance's site host, which answered public futures REST from a region where `fapi.binance.com` returned 451. */
 export function binanceFuturesMirror(url: string): string | null {
   const prefix = 'https://fapi.binance.com';
-  return url.startsWith(`${prefix}/`) ? `https://www.binance.com${url.slice(prefix.length)}` : null;
+  if (!url.startsWith(`${prefix}/`)) return null;
+  const path = url.slice(prefix.length);
+  // Only the public futures routes that answered on the site host. Other fapi paths stay on fapi.
+  if (!path.startsWith('/fapi/') && !path.startsWith('/futures/data/')) return null;
+  return `https://www.binance.com${path}`;
 }
 
 /** Set after `fapi.binance.com` refuses this page, so later requests go straight to the host that answers. */

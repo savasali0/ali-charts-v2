@@ -513,6 +513,8 @@ export class Engine {
   }
   /** The recorded history has been read up to `before`. */
   refilledTo(before: number): void { for (const r of this.#refills) if (r.to === Infinity) r.to = Math.max(r.from, before); }
+  /** History could not replace a missed stretch: live trades in it are kept again. */
+  releaseMissed(): void { this.#refills = this.#refills.filter(r => r.to !== Infinity); }
   #theirs(id: string, t: number): boolean { return this.#refills.some(r => t >= r.from && t < r.to) && !this.tradeCoverage.listened(id, t); }
   get listening(): string[] { return [...this.#runs.values()].map(run => run.book.instrumentId).filter(id => this.tradeCoverage.isOpen(id)); }
   get listeningSince(): number | null {

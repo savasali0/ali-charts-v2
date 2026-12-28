@@ -531,6 +531,8 @@ export interface ImportOptions {
   fetcher?: Fetch;
   /** The service's `latest.json` asked for already (`readLatest`, while the page's recordings were read back): it is not asked again. */
   latest?: Promise<LatestAnswer>;
+  /** Stops the hours still loading. The page leaving, or the worker shutting down, aborts it. */
+  signal?: AbortSignal;
 }
 
 export interface ImportDone {
@@ -570,7 +572,7 @@ export async function readLatest(url: string, { latestMs = 2_000, fetcher = (u, 
  * Reads the hours the page lacks, newest first, and adds their minutes. Resolves at the budget or when every hour is in; hours still
  * missing keep loading (`rest`) and call `landed`. Never rejects.
  */
-export function importHistory({ url, held, add, addRows, since, now, budgetMs = 5_000, latestMs = 2_000, fetcher = (u, init) => fetch(u, init), latest: asked, landed }: ImportOptions): Promise<ImportDone> {
+export function importHistory({ url, held, add, addRows, since, now, budgetMs = 5_000, latestMs = 2_000, fetcher = (u, init) => fetch(u, init), latest: asked, landed, signal }: ImportOptions): Promise<ImportDone> {
   const done = { hours: 0, columns: 0, rows: 0, failed: 0, read: [] as number[] };
   let found: { steps: Record<string, number>; tiles: TilesInfo | null } | null = null, problem: string | undefined, late = false, finished = false, reading = 0;
   let queue: number[] = [];
@@ -610,8 +612,11 @@ export function importHistory({ url, held, add, addRows, since, now, budgetMs = 
     };
     const worker = async (): Promise<void> => {
       for (let hour = queue.shift(); hour !== undefined; hour = queue.shift()) {
+        if (signal?.aborted) return;
         reading++;
         const own = new AbortController(), limit = setTimeout(() => own.abort(), 180_000);
+        const stop = (): void => own.abort();
+        signal?.addEventListener('abort', stop);
         try {
           const joined = await openFromParts(hour, own.signal);
           let file: ReturnType<typeof decodeHour>, cache = '';
@@ -632,7 +637,7 @@ export function importHistory({ url, held, add, addRows, since, now, budgetMs = 
           if (sealed) { done.read.push(hour); held.imported.add(hour); }
           if (late) landed?.(hour, sealed);
         } catch { done.failed++; }
-        finally { clearTimeout(limit); reading--; }
+        finally { clearTimeout(limit); signal?.removeEventListener('abort', stop); reading--; }
       }
     };
     await Promise.all(Array.from({ length: parallelFiles() }, worker));

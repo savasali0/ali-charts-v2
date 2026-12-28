@@ -18,6 +18,8 @@ test('spot market-data streams and the futures top book use the hosts that answe
   assert.equal(bybitCappedTopic('linear', 'BTCUSDT'), 'orderbook.1000.BTCUSDT');
   assert.equal(bybitCappedTopic('spot', 'BTCUSDT'), 'orderbook.200.BTCUSDT');
   assert.equal(binanceFuturesMirror('https://fapi.binance.com/fapi/v1/depth?symbol=BTCUSDT&limit=1000'), 'https://www.binance.com/fapi/v1/depth?symbol=BTCUSDT&limit=1000');
+  assert.equal(binanceFuturesMirror('https://fapi.binance.com/futures/data/openInterestHist?symbol=BTCUSDT'), 'https://www.binance.com/futures/data/openInterestHist?symbol=BTCUSDT');
+  assert.equal(binanceFuturesMirror('https://fapi.binance.com/not-a-measured-route'), null);
 });
 
 test('a Binance depth20 frame replaces the book and a Bybit capped frame keeps its update id', () => {

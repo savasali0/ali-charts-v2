@@ -59,6 +59,7 @@ function claimRecorder(lock: string): void {
   }).catch(() => { if (!storageFailed) grant(); });
 }
 function stopRecording(): void {
+  historyAbort.abort();
   storageFailed = true;
   giveUpRecorder?.(); giveUpRecorder = null;
   recording = false;
@@ -71,6 +72,7 @@ function stopRecording(): void {
  * it (`HISTORY_WAITS` in browser/waits.ts), so they are answered with the day, not with the seconds since the page opened.
  */
 let historyIn!: () => void, historyDone = false;
+const historyAbort = new AbortController();
 const historyLanded = new Promise<void>(resolve => { historyIn = resolve; });
 /**
  * Settled once the engine holds the newest minutes of the recordings (`Engine.preview`), never when there are none: the map's own load waits
@@ -107,7 +109,7 @@ async function init(selected: string[] | null, known: string[] | null, persist: 
   const late = new LateHours(next, word => post(word));
   lateHours = late;
   if (keeps && history && historyHours > 0) {
-    refill = new Refill({ engine: next, late, kept: () => recordings, url: history, hours: historyHours, retentionMs: BROWSER_RETENTION_MS, ready: firstImportDone });
+    refill = new Refill({ engine: next, late, kept: () => recordings, url: history, hours: historyHours, retentionMs: BROWSER_RETENTION_MS, ready: firstImportDone, signal: historyAbort.signal });
     next.onMissed = (from, to) => refill!.missed(from, to);
     refill.opened(Date.now());
   }
@@ -192,7 +194,7 @@ async function readRecordings(database: string, lock: string, history: string, h
   if (history && historyHours > 0) {
     const kept = recordings, now = Date.now(), since = importSince(now, historyHours, BROWSER_RETENTION_MS), held = heldOf(kept.columns.load(since), kept.coverage.load(since), kept.importedHours(), kept.staleHours()), epoch = kept.writeEpoch();
     const done = await importHistory({
-      url: history, held, since, now, ...(latest ? { latest } : {}),
+      url: history, held, since, now, signal: historyAbort.signal, ...(latest ? { latest } : {}),
       add: columns => late.on ? late.addColumns(kept, columns) : kept.importColumns(columns),
       addRows: rows => late.on ? late.addRows(kept, rows) : kept.importRows(rows),
       landed: (hour, sealed) => { late.landed(hour); if (sealed) void kept.markImported([hour], epoch); },

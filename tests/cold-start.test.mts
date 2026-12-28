@@ -1,14 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { absorbedUsd } from '../src/shared/bar-flow.ts';
-import { binanceFuturesMirror } from '../src/shared/venue-reach.ts';
-import { okxLiquidationUrl, okxUnderlying, parseOkxLiquidations } from '../src/shared/liquidation-backfill.ts';
+import { fetchOkxLiquidations, okxLiquidationUrl, okxUnderlying, parseOkxLiquidations } from '../src/shared/liquidation-backfill.ts';
+import { fetchVisionAggTrades } from '../src/shared/binance-vision.ts';
 import { BitgetLiquidations } from '../src/shared/venues.ts';
 import { parseVisionAggTrades, parseVisionMetrics, visionDays, visionAggTradesUrl } from '../src/shared/binance-vision.ts';
 import { barAbsorbed } from '../src/shared/bar-flow.ts';
 import { LiquidationStream } from '../src/shared/liquidations.ts';
 import { buildBinanceSubscription, normalizeBinanceTopDepth } from '../src/adapters/binance.mts';
-import { locationBlocked, locationBlockedError } from '../src/shared/venue-reach.ts';
+import { binanceFuturesMirror, locationBlocked, locationBlockedError } from '../src/shared/venue-reach.ts';
 import { historyUrl } from '../src/app/history-url.ts';
 import type { LiquidationEvent } from '../src/shared/liquidations.ts';
 
@@ -101,6 +101,32 @@ test('Binance top-of-book subscription and COIN-M symbol check', () => {
   assert.throws(() => normalizeBinanceTopDepth({ e: 'depthUpdate', E: 1, s: 'ETHUSD_PERP', u: 12, b: [['100', '2']], a: [['101', '1']] }, { symbol: 'BTCUSD_PERP', family: 'coinm', receivedAt: 1 }), /symbol mismatch/);
   assert.equal(locationBlocked(403, 'not eligible for this product'), false);
   assert.equal(locationBlockedError({ status: 403, message: 'HTTP 403', body: 'block access from your country' }), true);
+});
+
+test('OKX liquidation backfill pages on the raw page size, not on how many details survived the filter', async () => {
+  const saved = globalThis.fetch;
+  const pages: string[] = [];
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input); pages.push(url);
+    const after = new URL(url).searchParams.get('after');
+    const data = after
+      ? [{ instId: 'BTC-USDT-SWAP', details: [{ posSide: 'long', side: 'sell', sz: '1', bkPx: '49000', ts: '1700000000500' }] }]
+      : Array.from({ length: 100 }, (_, i) => ({ instId: i === 0 ? 'BTC-USDT-SWAP' : 'ETH-USDT-SWAP', details: [{ posSide: 'long', side: 'sell', sz: '1', bkPx: '50000', ts: String(1_700_000_100_000 - i) }] }));
+    return { ok: true, status: 200, json: async () => ({ code: '0', data }) } as unknown as Response;
+  }) as typeof fetch;
+  try {
+    const rows = await fetchOkxLiquidations({ symbol: 'BTC-USDT-SWAP', instrumentId: 'okx:BTC-USDT-SWAP', contract: 0.01, since: 1_700_000_000_000, pages: 2 });
+    assert.equal(pages.length, 2, 'a full page of mostly other contracts still asks for the older page');
+    assert.ok(rows.some(row => row.t === 1_700_000_000_500));
+  } finally { globalThis.fetch = saved; }
+});
+
+test('a Vision day that fails with a server error is not treated as a missing day', async () => {
+  const saved = globalThis.fetch;
+  globalThis.fetch = (async () => ({ ok: false, status: 503 }) as Response) as typeof fetch;
+  try {
+    await assert.rejects(fetchVisionAggTrades('BTCUSDT', Date.UTC(2026, 0, 1), Date.UTC(2026, 0, 2), 1), /HTTP 503/);
+  } finally { globalThis.fetch = saved; }
 });
 
 test('gold, NAS100 and EURUSD read the Mac history folder, and a public coin still uses the history service', () => {
