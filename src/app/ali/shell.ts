@@ -974,7 +974,7 @@ export class Shell {
   /** What a Liquidity layer stands on, for its row in the panel. */
   #lqCoverage(l: LqLayer): string {
     const price = this.#lastClose(), coin = currentCoin().coin;
-    if (l === 'book') return 'Every venue\'s resting book';
+    if (l === 'book') return 'Live book from the first snapshot. Earlier heat is only what this browser recorded; exchanges do not publish past order books.';
     const now = lqNow(l, this.lq, this.hlw, price);
     const age = now ? Math.round((Date.now() - now.updated) / 60_000) : 0, fresh = now ? (age ? ` · ${age} min ago` : ' · live') : '';
     if (l === 'liq') {

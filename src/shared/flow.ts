@@ -118,6 +118,22 @@ export class FlowRecorder {
   }
 
   #of(inst: string): Map<number, Float64Array> { let m = this.#minutes.get(inst); if (!m) { m = new Map(); this.#minutes.set(inst, m); } return m; }
+  /** Flow minutes of the recorded history that came in late: a minute already held with at least as much volume stays. */
+  adopt(rows: readonly FlowMinuteRow[]): void {
+    for (const row of rows) {
+      if (row.buy.length !== 60 || row.sell.length !== 60) continue;
+      const held = this.#minutes.get(row.inst)?.get(row.t);
+      if (held) {
+        let have = 0, next = 0;
+        for (let i = 0; i < 60; i++) { have += held[i]! + held[60 + i]!; next += row.buy[i]! + row.sell[i]!; }
+        if (have >= next) continue;
+      }
+      const priced = row.px?.length === 60, bins = new Float64Array(priced ? BINS : BINS_WITH_UNPRICED); bins.set(row.buy, 0); bins.set(row.sell, 60);
+      if (priced) for (let i = 0; i < 60; i++) { const p = row.px![i]!; if (p > 0) bins[120 + i] = (bins[i]! + bins[60 + i]!) / p; }
+      else for (let i = 0; i < 60; i++) bins[BINS + i] = bins[i]! + bins[60 + i]!;
+      this.#of(row.inst).set(row.t, bins);
+    }
+  }
   get instruments(): string[] { return [...this.#minutes.keys()]; }
 
   /** Add every trade not seen before. Returns the number accepted. */

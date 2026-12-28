@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { binanceSpotStream, binanceTopDepthUrl, binanceTopLevels, bybitCappedFrame, bybitCappedTopic, locationBlocked, locationBlockedError } from '../src/shared/venue-reach.ts';
+import { binanceFuturesMirror, binanceSpotStream, binanceTopDepthUrl, binanceTopLevels, bybitCappedFrame, bybitCappedTopic, locationBlocked, locationBlockedError } from '../src/shared/venue-reach.ts';
 
 test('a restricted-location answer is a location block and a bare 403 is not', () => {
   assert.equal(locationBlocked(451, ''), true);
@@ -17,6 +17,7 @@ test('spot market-data streams and the futures top book use the hosts that answe
   assert.equal(binanceTopDepthUrl('BTCUSDT'), 'wss://fstream.binance.com/public/ws/btcusdt@depth20@100ms');
   assert.equal(bybitCappedTopic('linear', 'BTCUSDT'), 'orderbook.1000.BTCUSDT');
   assert.equal(bybitCappedTopic('spot', 'BTCUSDT'), 'orderbook.200.BTCUSDT');
+  assert.equal(binanceFuturesMirror('https://fapi.binance.com/fapi/v1/depth?symbol=BTCUSDT&limit=1000'), 'https://www.binance.com/fapi/v1/depth?symbol=BTCUSDT&limit=1000');
 });
 
 test('a Binance depth20 frame replaces the book and a Bybit capped frame keeps its update id', () => {

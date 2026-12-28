@@ -518,16 +518,28 @@ export interface ImportOptions {
   /** Adds columns to the recordings (memory and storage); returns how many it took. */
   add: (columns: HistoryColumn[]) => number;
   /** Adds the other recordings (flow, liquidations, open interest, large trades, trade coverage) the same way; returns how many it took. */
-  addRows?: (rows: HistoryRows) => number;
+  addRows?: (rows: HistoryRows) => number | Promise<number>;
   since: number; now: number;
   /**
-   * The whole import gives up after this, and the service's `latest.json` after `latestMs`: the page's map waits for it, so a service that
-   * is slow or gone costs a visit a few seconds at most (the engine starts with what has arrived).
+   * The page waits for the import this long, and for the service's `latest.json` `latestMs`. Hours that miss the budget keep loading
+   * newest first (`ImportDone.rest`) and call `landed` as each arrives, so the map can redraw. Until 2026-12-28 the import aborted at
+   * the budget and dropped the rest: a fresh visit lost the busiest hours, and a reopened page marked those hours not recorded.
    */
   budgetMs?: number; latestMs?: number;
+  /** An hour that arrived after the import resolved, and whether it is sealed. */
+  landed?: (hour: number, sealed: boolean) => void;
   fetcher?: Fetch;
   /** The service's `latest.json` asked for already (`readLatest`, while the page's recordings were read back): it is not asked again. */
   latest?: Promise<LatestAnswer>;
+}
+
+export interface ImportDone {
+  hours: number; columns: number; rows: number; failed: number; read: number[];
+  steps?: Record<string, number>; tiles?: TilesInfo | null; error?: string;
+  /** Hours still to come when the page stopped waiting. */
+  waiting?: number;
+  /** Settles when the hours that missed the budget are in, or given up. */
+  rest?: Promise<{ hours: number; columns: number; rows: number; failed: number; read: number[]; error?: string }>;
 }
 
 /** The next task: what runs on this thread between (the engine's passes) gets its turn. */
@@ -555,68 +567,77 @@ export async function readLatest(url: string, { latestMs = 2_000, fetcher = (u, 
 }
 
 /**
- * Reads the hours the page lacks, newest first (what runs out of time is the oldest), and adds their minutes; resolves with what it did and
- * the service's grid steps, never rejects.
+ * Reads the hours the page lacks, newest first, and adds their minutes. Resolves at the budget or when every hour is in; hours still
+ * missing keep loading (`rest`) and call `landed`. Never rejects.
  */
-export async function importHistory({ url, held, add, addRows, since, now, budgetMs = 5_000, latestMs = 2_000, fetcher = (u, init) => fetch(u, init), latest: asked }: ImportOptions): Promise<{ hours: number; columns: number; rows: number; failed: number; read: number[]; steps?: Record<string, number>; tiles?: TilesInfo | null; error?: string }> {
-  const abort = new AbortController(), timer = setTimeout(() => abort.abort(), budgetMs);
+export function importHistory({ url, held, add, addRows, since, now, budgetMs = 5_000, latestMs = 2_000, fetcher = (u, init) => fetch(u, init), latest: asked, landed }: ImportOptions): Promise<ImportDone> {
   const done = { hours: 0, columns: 0, rows: 0, failed: 0, read: [] as number[] };
-  try {
-    const answer = await (asked ?? readLatest(url, { latestMs, fetcher, signal: abort.signal }));
-    if (answer.error !== undefined) return { ...done, error: answer.error };
-    let latest = answer.latest;
+  let found: { steps: Record<string, number>; tiles: TilesInfo | null } | null = null, problem: string | undefined, late = false, finished = false, reading = 0;
+  let queue: number[] = [];
+  let resolve!: (result: ImportDone) => void;
+  const result = new Promise<ImportDone>(r => { resolve = r; });
+  const totals = () => ({ hours: done.hours, columns: done.columns, rows: done.rows, failed: done.failed, read: [...done.read] });
+  const handOver = (): void => {
+    if (late) return;
+    late = true; clearTimeout(budget);
+    const error = problem ?? (found ? undefined : `latest.json: none in ${budgetMs} ms`);
+    resolve({ ...totals(), ...(found ?? {}), ...(error !== undefined ? { error } : {}), waiting: queue.length + reading, ...(finished ? {} : { rest }) });
+  };
+  const budget = setTimeout(handOver, budgetMs);
+
+  const run = async (): Promise<void> => {
+    const answer = await (asked ?? readLatest(url, { latestMs, fetcher }));
+    if (answer.error !== undefined || !answer.latest) { problem = answer.error ?? 'latest.json: unreadable'; return; }
     const steps: Record<string, number> = {};
-    for (const [inst, step] of Object.entries(latest.steps)) if (typeof step === 'number' && step > 0 && Number.isFinite(step)) steps[inst] = step;
-    latest = { ...latest, steps };
+    for (const [inst, step] of Object.entries(answer.latest.steps)) if (typeof step === 'number' && step > 0 && Number.isFinite(step)) steps[inst] = step;
+    const latest = { ...answer.latest, steps };
+    found = { steps, tiles: parseTilesInfo(latest.tiles) };
     const before = Math.floor(now / COLUMN_MS) * COLUMN_MS;
-    const queue = hoursToRead(latest, held, since, now).reverse();
+    queue = hoursToRead(latest, held, since, now).reverse();
     const address = (n: number): string => `${url}/m1/${String(n).padStart(13, '0')}.bin`;
     const parts = openHourParts(latest);
-    /** The open hour from its pieces and tail, read at once (`openHourParts`); null when any of them fails, and the whole hour is read. */
-    const openFromParts = async (hour: number): Promise<ArrayBuffer | null> => {
+    const openFromParts = async (hour: number, signal: AbortSignal): Promise<ArrayBuffer | null> => {
       if (hour !== latest.open || !parts) return null;
-      // The first part that fails stops the others: the whole hour is read instead, within the same budget.
       const own = new AbortController(), stop = (): void => own.abort();
-      abort.signal.addEventListener('abort', stop);
+      signal.addEventListener('abort', stop);
       try {
         return joinParts(await Promise.all(parts.map(async n => {
           const r = await fetcher(address(n), { signal: own.signal });
           if (!r.ok) throw new Error(`HTTP ${r.status}`);
           return r.arrayBuffer();
         })), hour);
-      } catch { own.abort(); return null; } finally { abort.signal.removeEventListener('abort', stop); }
+      } catch { own.abort(); return null; } finally { signal.removeEventListener('abort', stop); }
     };
     const worker = async (): Promise<void> => {
-      for (let hour = queue.shift(); hour !== undefined && !abort.signal.aborted; hour = queue.shift()) {
+      for (let hour = queue.shift(); hour !== undefined; hour = queue.shift()) {
+        reading++;
+        const own = new AbortController(), limit = setTimeout(() => own.abort(), 180_000);
         try {
-          const joined = await openFromParts(hour);
+          const joined = await openFromParts(hour, own.signal);
           let file: ReturnType<typeof decodeHour>, cache = '';
           if (joined) file = decodeHour(joined);
           else {
-            const r = await fetcher(address(hour), { signal: abort.signal });
+            const r = await fetcher(address(hour), { signal: own.signal });
             file = r.ok ? decodeHour(await r.arrayBuffer()) : null;
             cache = r.headers?.get('cache-control') ?? '';
           }
           if (!file || file.hour !== hour) { done.failed++; continue; }
-          // Decoding, taking the columns and taking the rest are each a task of their own: the page's engine runs its live feeds on this
-          // thread meanwhile, and an hour in one go held the book still for a few hundred milliseconds.
           await nextTask();
           const take = planImport(held, file.columns, since, before, latest.steps);
-          // What is added counts as held, so a later hour (or a minute sent twice) is judged against it.
           for (const c of take) { held.samples.set(`${c.inst}|${c.column.t}`, c.column.n); if (!held.steps.has(c.inst)) held.steps.set(c.inst, c.step); }
           done.columns += add(take);
-          if (addRows) { await nextTask(); done.rows += addRows(within(file.rows, since, before)); }
+          if (addRows) { await nextTask(); done.rows += await addRows(within(file.rows, since, before)); }
           done.hours++;
-          // A sealed hour (the service answers it `immutable`; an hour still open, or a copy of it a cache kept, is not) will not change:
-          // it is not read again (`Held.imported`).
-          if (hour + HOUR_MS <= before && hour !== latest.open && /\bimmutable\b/.test(cache)) { done.read.push(hour); held.imported.add(hour); }
+          const sealed = hour + HOUR_MS <= before && hour !== latest.open && /\bimmutable\b/.test(cache);
+          if (sealed) { done.read.push(hour); held.imported.add(hour); }
+          if (late) landed?.(hour, sealed);
         } catch { done.failed++; }
+        finally { clearTimeout(limit); reading--; }
       }
     };
     await Promise.all(Array.from({ length: parallelFiles() }, worker));
-    // The long history's tiles (app/archive/): read by the page from the same answer, never asked for again.
-    return { ...done, steps, tiles: parseTilesInfo(latest.tiles) };
-  } catch (error) {
-    return { ...done, error: error instanceof Error ? error.message : String(error) };
-  } finally { clearTimeout(timer); }
+  };
+  const rest = run().catch((error: unknown) => { problem = error instanceof Error ? error.message : String(error); })
+    .then(() => { finished = true; handOver(); return { ...totals(), ...(problem !== undefined ? { error: problem } : {}) }; });
+  return result;
 }

@@ -118,7 +118,9 @@ async function fromDailyFile(coin, day) {
 let lastCall = 0;
 async function binance(pathq) {
   const wait = lastCall + 3000 - Date.now(); if (wait > 0) await sleep(wait); lastCall = Date.now();
-  const r = await fetch(`https://fapi.binance.com${pathq}`, { signal: AbortSignal.timeout(20_000) });
+  let r = await fetch(`https://fapi.binance.com${pathq}`, { signal: AbortSignal.timeout(20_000) });
+  // fapi answers 451 from some regions; the same public path on www.binance.com still serves it.
+  if (r.status === 451) r = await fetch(`https://www.binance.com${pathq}`, { signal: AbortSignal.timeout(20_000) });
   if (r.status === 429 || r.status === 418) { const s = Number(r.headers.get('retry-after') ?? 60); log(`binance asks to wait ${s} s`); await sleep(s * 1000); return null; }
   if (Number(r.headers.get('x-mbx-used-weight-1m') ?? 0) > 1200) { log('binance weight over half the limit: waiting a minute'); await sleep(60_000); }
   if (!r.ok) throw new Error(`HTTP ${r.status} ${pathq}`);

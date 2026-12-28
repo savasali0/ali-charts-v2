@@ -11,6 +11,25 @@ import { TIMEFRAMES } from '../hub.ts';
 import { prefs, setPrefs, OF_PRESETS, OF_DEFAULTS, OF_COUNTS, type OfPrefs, type OfCount } from './prefs.ts';
 import type { HlwFeed } from './hl-wallets.ts';
 import { dialog, h, row, section, note, checkRow, numberBox, presetPicker, segmented, type PresetChoice } from './ui.ts';
+import { binanceFuturesMirror, binanceFuturesRest, locationBlocked, noteFuturesRestBlocked } from '../../shared/venue-reach.ts';
+import { absorbedUsd } from '../../shared/bar-flow.ts';
+
+/** Binance futures klines, retrying `www.binance.com` when `fapi.binance.com` answers a location block. */
+async function binanceKlines(url: string): Promise<unknown> {
+  const mirror = binanceFuturesMirror(url), asked = binanceFuturesRest(url);
+  try {
+    const response = await fetch(asked, { signal: AbortSignal.timeout(10_000) });
+    if (response.ok) return response.json();
+    const text = await response.text().catch(() => '');
+    if (!mirror || asked !== url || !locationBlocked(response.status, text)) return null;
+  } catch {
+    // A 451 without CORS headers is a failed fetch, the same as a blocked host.
+    if (!mirror || asked !== url) return null;
+  }
+  noteFuturesRestBlocked();
+  const again = await fetch(mirror, { signal: AbortSignal.timeout(10_000) });
+  return again.ok ? again.json() : null;
+}
 
 /**
  * Order Flow Analysis (Ali's request after phase 4): from the live merged book and every venue's taker trades, an estimate of the order-flow
@@ -143,8 +162,8 @@ export class KlineCache {
     const stale = !held || now - held.at > Math.min(iv.ms, 300_000);
     if (stale && now - (this.#asked.get(key) ?? 0) > 30_000) {
       this.#asked.set(key, now);
-      void fetch(`https://fapi.binance.com/fapi/v1/klines?symbol=${sym}&interval=${iv.name}&limit=${iv.limit}`, { signal: AbortSignal.timeout(10_000) })
-        .then(r => r.ok ? r.json() : null).then((j: unknown) => {
+      void binanceKlines(`https://fapi.binance.com/fapi/v1/klines?symbol=${sym}&interval=${iv.name}&limit=${iv.limit}`)
+        .then((j: unknown) => {
           if (!Array.isArray(j)) return;
           const rows: Kl[] = [];
           for (const x of j) if (Array.isArray(x)) { const k: Kl = [Number(x[0]), Number(x[1]), Number(x[2]), Number(x[3]), Number(x[4]), Number(x[5]), Number(x[9])]; if (k.every(Number.isFinite) && k[4] > 0) rows.push(k); }
@@ -164,8 +183,8 @@ export class KlineCache {
     if (held === undefined) {
       if (this.#past.size > 60) this.#past.clear();
       this.#past.set(key, 'asking');
-      void fetch(`https://fapi.binance.com/fapi/v1/klines?symbol=${sym}&interval=${iv.name}&limit=${iv.limit}&endTime=${end - 1}`, { signal: AbortSignal.timeout(10_000) })
-        .then(r => r.ok ? r.json() : null).then((j: unknown) => {
+      void binanceKlines(`https://fapi.binance.com/fapi/v1/klines?symbol=${sym}&interval=${iv.name}&limit=${iv.limit}&endTime=${end - 1}`)
+        .then((j: unknown) => {
           const rows: Kl[] = [];
           if (Array.isArray(j)) for (const x of j) if (Array.isArray(x)) { const k: Kl = [Number(x[0]), Number(x[1]), Number(x[2]), Number(x[3]), Number(x[4]), Number(x[5]), Number(x[9])]; if (k.every(Number.isFinite) && k[4] > 0) rows.push(k); }
           this.#past.set(key, rows);
@@ -187,11 +206,14 @@ export class OiCache {
     const end = replay ? Math.ceil(at / 3_600_000) * 3_600_000 : 0, key = `${sym}|${end}`, held = this.#rows.get(key), now = Date.now();
     if ((!held || (!replay && now - held.at > 300_000)) && now - (this.#asked.get(key) ?? 0) > 60_000 && (!replay || now - at < 29 * 86_400_000)) {
       this.#asked.set(key, now); if (this.#rows.size > 30) this.#rows.clear();
-      void fetch(`https://fapi.binance.com/futures/data/openInterestHist?symbol=${sym}&period=5m&limit=80${replay ? `&endTime=${end}` : ''}`, { signal: AbortSignal.timeout(10_000) })
-        .then(r => r.ok ? r.json() : null).then((j: unknown) => {
-          if (!Array.isArray(j)) return;
+      void binanceKlines(`https://fapi.binance.com/futures/data/openInterestHist?symbol=${sym}&period=5m&limit=80${replay ? `&endTime=${end}` : ''}`)
+        .then(async (j: unknown) => {
           const rows: [number, number][] = [];
-          for (const x of j as { timestamp?: unknown; sumOpenInterest?: unknown }[]) { const t = Number(x.timestamp), v = Number(x.sumOpenInterest); if (t > 0 && v > 0) rows.push([t, v]); }
+          if (Array.isArray(j)) for (const x of j as { timestamp?: unknown; sumOpenInterest?: unknown }[]) { const t = Number(x.timestamp), v = Number(x.sumOpenInterest); if (t > 0 && v > 0) rows.push([t, v]); }
+          else {
+            const { fetchVisionOi } = await import('../../shared/binance-vision.ts');
+            for (const row of await fetchVisionOi(sym, Date.now() - 2 * 86_400_000, Date.now())) rows.push([row.t, row.base]);
+          }
           rows.sort((a, b) => a[0] - b[0]); if (rows.length) this.#rows.set(key, { at: Date.now(), rows });
         }).catch(() => {});
     }
@@ -312,7 +334,7 @@ function klParts(bars: readonly Kl[], sub: readonly Kl[], price: number, nBars: 
     const mv = k[4] - k[1], range = Math.max(1e-9, k[2] - k[3]);
     if (Math.sign(mv) !== Math.sign(d) || Math.abs(mv) < range * 0.2) {
       abs += d < 0 ? 0.3 : -0.3;
-      absorption.push({ who: d < 0 ? 'Sellers' : 'Buyers', px: d < 0 ? k[3] + range * 0.25 : k[2] - range * 0.25, usd: Math.abs(d) * k[4], t: k[0], secs: 0, volX: medV > 0 ? k[5] / medV : 1, share: Math.abs(d) / k[5], tf: '' });
+      absorption.push({ who: d < 0 ? 'Sellers' : 'Buyers', px: d < 0 ? k[3] + range * 0.25 : k[2] - range * 0.25, usd: absorbedUsd(d < 0 ? 'Sellers' : 'Buyers', k[5], k[6], k[4]), t: k[0], secs: 0, volX: medV > 0 ? k[5] / medV : 1, share: Math.abs(d) / k[5], tf: '' });
     }
   }
   return { delta, gross, dp, ps, cvd, div, abs: clamp(abs), absorption };

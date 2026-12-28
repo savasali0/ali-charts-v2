@@ -8,12 +8,16 @@ import type { FeedsIn, FeedsOut, RpcCall } from './protocol.ts';
 import { PREVIEW_MS, waitOf } from './waits.ts';
 import { frameOf } from './levels-frame.ts';
 import { heldOf, importHistory, readLatest } from './history-import.ts';
+import { LateHours } from './late-hours.ts';
+import { Refill } from './refill.ts';
 import { importSince } from '../history-window.ts';
 import type { TilesInfo } from '../archive/tiles.ts';
 import { CONTIGUOUS_GAP_MS } from '../../shared/columns.ts';
 import { useMergeKernel } from '../../shared/merge.ts';
 import { loadKernels } from '../kernels.ts';
 import { installRelay } from '../ali/relay.ts';
+import { instrumentIdFor } from '../../shared/coins.ts';
+import { fetchOkxLiquidations } from '../../shared/liquidation-backfill.ts';
 
 /**
  * The data engine on its own thread: exchange sockets, book valuation, recording and the history requests all run here, and the page
@@ -28,6 +32,9 @@ const scope = self as unknown as { postMessage(message: FeedsOut, transfer?: Tra
 const post = (message: FeedsOut, transfer: Transferable[] = []): void => scope.postMessage(message, transfer);
 
 let engine: Engine | null = null;
+/** Bumped when a newer cold start replaces the one in flight (a venue selection change). */
+let coldStart = 0;
+let coldCoin: Coin | null = null, coldHours = 3;
 let recordings: Recordings | null = null;
 /** Whether this tab holds the role of writing recordings. */
 let recording = false;
@@ -73,6 +80,10 @@ let previewIn!: () => void;
 const previewLanded = new Promise<void>(resolve => { previewIn = resolve; });
 /** Whether columns were answered from the newest minutes alone: the history's message says so, and the page asks for them again. */
 let columnsEarly = false;
+let lateHours: LateHours | null = null;
+let refill: Refill | null = null;
+let firstImportIn!: () => void;
+const firstImportDone = new Promise<void>(resolve => { firstImportIn = resolve; });
 
 /**
  * The engine starts at once, on the venues' sockets alone, so the book, the price, the trades and the flow move within a second of the
@@ -93,28 +104,71 @@ async function init(selected: string[] | null, known: string[] | null, persist: 
   next.onAbsorption = found => post({ type: 'absorption', groups: found.groups, minutes: found.minutes });
   next.onStatus = venues => post({ type: 'status', venues });
   next.onRecovered = (id, from, to) => post({ type: 'recovered', id, from, to });
+  const late = new LateHours(next, word => post(word));
+  lateHours = late;
+  if (keeps && history && historyHours > 0) {
+    refill = new Refill({ engine: next, late, kept: () => recordings, url: history, hours: historyHours, retentionMs: BROWSER_RETENTION_MS, ready: firstImportDone });
+    next.onMissed = (from, to) => refill!.missed(from, to);
+    refill.opened(Date.now());
+  }
   next.select(restoreSelection(selected, known, venues) ?? venues.filter(v => v.recommended).map(v => v.id));
   next.start();
   engine = next;
+  coldCoin = coin; coldHours = historyHours;
   post({ type: 'ready' });
-  if (!keeps) { post({ type: 'recordings', persisted: false }); historyDone = true; historyIn(); return; }
+  if (!keeps) { post({ type: 'recordings', persisted: false }); historyDone = true; historyIn(); firstImportIn(); void fillColdStart(next); return; }
   const gridSteps = new Map<string, number>(), tiles: { info: TilesInfo | null; hourBooks: boolean } = { info: null, hourBooks: true };
   // The engine runs whatever becomes of them: a failure here is not the engine's.
   // The newest minutes come first: the map is drawn from them while the rest is read.
   const newest = (columns: StoredColumn[]): void => { if (next.preview({ load: () => columns })) previewIn(); };
-  try { await readRecordings(database, lock, history, historyHours, gridSteps, tiles, newest); }
+  let rest: Promise<void> | undefined;
+  try { rest = (await readRecordings(database, lock, history, historyHours, gridSteps, tiles, newest, late)).rest; }
   catch (error) { console.warn('the recordings could not be read:', error); }
   try { next.attach(recordings, gridSteps); }
   catch (error) { console.error('the recordings could not be handed to the engine:', error); }
+  late.begin();
   // A pass of the live feeds first: the hand-over and the questions held for it each take a moment of this thread.
-  setTimeout(() => { historyDone = true; historyIn(); post({ type: 'history', tiles: tiles.info, hourBooks: tiles.hourBooks, ...(columnsEarly ? { columnsEarly: true } : {}) }); }, 0);
+  setTimeout(() => { historyDone = true; historyIn(); post({ type: 'history', tiles: tiles.info, hourBooks: tiles.hourBooks, ...(columnsEarly ? { columnsEarly: true } : {}) }); void fillColdStart(next); }, 0);
+  try { if (rest) { await rest; late.say(); } } finally { firstImportIn(); }
+}
+
+/**
+ * Fill the stretch before this page opened from public history, newest hour first, without holding the chart or the sockets.
+ * A later selection replaces this run. Trade ids already recorded live are not counted again (engine recovery).
+ */
+async function fillColdStart(run: Engine): Promise<void> {
+  const coin = coldCoin; if (!coin) return;
+  const gen = ++coldStart;
+  const hours = Math.min(24, Math.max(3, coldHours || 3));
+  const ids = run.selected.flatMap(venue => { const id = instrumentIdFor(venue, coin); return id ? [id] : []; });
+  const okx = coin.markets.okx;
+  if (okx && run.selected.includes('okx')) {
+    const instrumentId = instrumentIdFor('okx', coin);
+    if (instrumentId) {
+      try {
+        const rows = await fetchOkxLiquidations({ symbol: okx.symbol, instrumentId, contract: okx.contract ?? 1, since: Date.now() - hours * 3_600_000, pages: 4 });
+        if (gen === coldStart && rows.length) run.liquidationStream.ingest(rows);
+      } catch { /* the live socket still reports new liquidations */ }
+    }
+  }
+  const end = Date.now();
+  for (let h = 0; h < hours && gen === coldStart; h++) {
+    const to = end - h * 3_600_000, from = to - 3_600_000;
+    try {
+      // One action is capped (pages, rows, time). A busy hour is asked again until the gaps are gone or nothing more comes back.
+      for (let n = 0; n < 8 && gen === coldStart; n++) {
+        const report = await run.recover({ ids, windows: [{ from, to }] });
+        if (report.stoppedBy === 'done' || report.rows === 0) break;
+      }
+    } catch { /* the next hour, or the live stream, still fills what it can */ }
+  }
 }
 
 /**
  * Open the recordings and read the recorded history into them (`gridSteps`: the service's grid for books they hold nothing of; `newest`: the
  * map's newest minutes, given before the rest is read).
  */
-async function readRecordings(database: string, lock: string, history: string, historyHours: number, gridSteps: Map<string, number>, tiles: { info: TilesInfo | null; hourBooks: boolean }, newest: (columns: StoredColumn[]) => void): Promise<void> {
+async function readRecordings(database: string, lock: string, history: string, historyHours: number, gridSteps: Map<string, number>, tiles: { info: TilesInfo | null; hourBooks: boolean }, newest: (columns: StoredColumn[]) => void, late: LateHours): Promise<{ rest?: Promise<void> }> {
   // A write that fails is tried again (the status bar says so meanwhile); only a newer page taking the database over ends the saving here.
   let failing = false;
   const events = {
@@ -129,7 +183,7 @@ async function readRecordings(database: string, lock: string, history: string, h
   try { recordings = await openRecordings(database, Date.now() - BROWSER_RETENTION_MS, () => recording, events, { since: Date.now() - PREVIEW_MS, take: newest }); }
   catch (error) { console.warn('recordings are not kept this session:', error); }
   post({ type: 'recordings', persisted: recordings !== null });
-  if (!recordings) return;
+  if (!recordings) return {};
   // Ask the browser not to evict the recordings when disk is short (it may decline, and some browsers ask the person).
   void navigator.storage?.persist?.().catch(() => false);
   claimRecorder(lock);
@@ -137,7 +191,12 @@ async function readRecordings(database: string, lock: string, history: string, h
   // them; a phone reads its last few hours only, from the start of the oldest one (app/history-window.ts). The recordings keep their day either way.
   if (history && historyHours > 0) {
     const kept = recordings, now = Date.now(), since = importSince(now, historyHours, BROWSER_RETENTION_MS), held = heldOf(kept.columns.load(since), kept.coverage.load(since), kept.importedHours(), kept.staleHours()), epoch = kept.writeEpoch();
-    const done = await importHistory({ url: history, held, add: columns => kept.importColumns(columns), addRows: rows => kept.importRows(rows), since, now, ...(latest ? { latest } : {}) });
+    const done = await importHistory({
+      url: history, held, since, now, ...(latest ? { latest } : {}),
+      add: columns => late.on ? late.addColumns(kept, columns) : kept.importColumns(columns),
+      addRows: rows => late.on ? late.addRows(kept, rows) : kept.importRows(rows),
+      landed: (hour, sealed) => { late.landed(hour); if (sealed) void kept.markImported([hour], epoch); },
+    });
     if (done.error || done.failed) console.warn('recorded history:', done.error ?? `${done.failed} hours could not be read`);
     if (done.read?.length) void kept.markImported(done.read, epoch);
     if (done.columns || done.rows) console.info(`recorded history: ${done.columns} map minutes and ${done.rows} other records from ${done.hours} hours`);
@@ -148,7 +207,12 @@ async function readRecordings(database: string, lock: string, history: string, h
     tiles.info = done.tiles ?? null;
     // Whether its hours carry the coin's book minutes (book steps named): a coin kept as tiles alone (ETH, SOL) has its day from the tiles too.
     if (tiles.info) tiles.hourBooks = Object.keys(done.steps ?? {}).length > 0;
+    if (done.rest) return { rest: done.rest.then(total => {
+      if (total.read.length) void kept.markImported(total.read, epoch);
+      if (total.error || total.failed) console.warn('recorded history:', total.error ?? `${total.failed} hours could not be read`);
+    }) };
   }
+  return {};
 }
 
 async function answer(call: RpcCall, run: Engine): Promise<{ result: unknown; transfer: Transferable[] }> {
@@ -191,10 +255,10 @@ async function answer(call: RpcCall, run: Engine): Promise<{ result: unknown; tr
 
 scope.onmessage = event => {
   const message = event.data;
-  if (message.type === 'visible') { setPageShown(message.shown); return; }
+  if (message.type === 'visible') { setPageShown(message.shown); if (message.shown) { engine?.beat(); refill?.again(); } return; }
   if (message.type === 'init') { init(message.selected, message.known, message.persist, message.coin, message.tier, message.database, message.lock, message.history, message.historyHours, message.relay ?? '').catch(error => post({ type: 'failed', error: error instanceof Error ? error.message : String(error) })); return; }
   if (!engine) { if (message.type === 'rpc') post({ type: 'rpc', id: message.id, error: 'the engine has not started' }); return; }
-  if (message.type === 'select') engine.select(message.selected);
+  if (message.type === 'select') { engine.select(message.selected); void fillColdStart(engine); }
   else if (message.type === 'flush') { engine.flush(); void recordings?.flush(); }
   else {
     const { id, type: _type, ...call } = message;

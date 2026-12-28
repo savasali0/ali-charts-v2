@@ -108,6 +108,22 @@ export class TradeCoverage {
     span.last = { id: tradeId, t };
   }
 
+  /** Stretches of the recorded history that came in late: kept where they add coverage this record does not already have. */
+  adopt(rows: readonly { inst: string; metric: string; from: number; to: number; kind: SpanKind; first?: SeamTrade; last?: SeamTrade }[]): void {
+    for (const row of rows) {
+      if (row.metric !== 'trades' || !(row.to > row.from)) continue;
+      const covered = coveredMs(this.covered(row.inst, row.from, row.to), row.from, row.to);
+      if (covered >= row.to - row.from) continue;
+      const span: Held = { from: row.from, to: row.to, kind: row.kind, ...(row.first ? { first: row.first } : {}), ...(row.last ? { last: row.last } : {}) };
+      const list = this.#list(row.inst); list.push(span); list.sort((a, b) => a.from - b.from); this.#dirty.add(span);
+    }
+  }
+
+  /** Whether `id` was being listened to at `t` (an open or closed live stretch covers it). */
+  listened(id: string, t: number, _now = t): boolean { return this.covered(id, t, t + 1, 'live').length > 0; }
+  /** Where the open stretch of `id` began, or null. */
+  openFrom(id: string): number | null { return this.#open.get(id)?.span.from ?? null; }
+
   /** Mark [from, to) of `id` as covered by trades recovered from the venue's history, with the oldest and newest of them. */
   recovered(id: string, from: number, to: number, first?: SeamTrade, last?: SeamTrade): void {
     if (!(to > from)) return;

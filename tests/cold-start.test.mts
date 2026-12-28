@@ -1,0 +1,80 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { absorbedUsd } from '../src/shared/bar-flow.ts';
+import { binanceFuturesMirror } from '../src/shared/venue-reach.ts';
+import { okxLiquidationUrl, okxUnderlying, parseOkxLiquidations } from '../src/shared/liquidation-backfill.ts';
+import { BitgetLiquidations } from '../src/shared/venues.ts';
+import { parseVisionAggTrades, parseVisionMetrics, visionDays, visionAggTradesUrl } from '../src/shared/binance-vision.ts';
+import { historyUrl } from '../src/app/history-url.ts';
+import type { LiquidationEvent } from '../src/shared/liquidations.ts';
+
+test('futures REST on fapi maps to the same path on www.binance.com', () => {
+  assert.equal(binanceFuturesMirror('https://fapi.binance.com/fapi/v1/aggTrades?symbol=BTCUSDT&limit=1'), 'https://www.binance.com/fapi/v1/aggTrades?symbol=BTCUSDT&limit=1');
+  assert.equal(binanceFuturesMirror('https://fapi.binance.com/futures/data/openInterestHist?symbol=BTCUSDT'), 'https://www.binance.com/futures/data/openInterestHist?symbol=BTCUSDT');
+  assert.equal(binanceFuturesMirror('https://data-api.binance.vision/api/v3/aggTrades'), null);
+});
+
+test('absorbed dollars are the aggressive side, not the net delta', () => {
+  // 10 coins traded, 2 bought by takers: sellers sold 8. Net delta is 6, which understates the selling the bids took.
+  assert.equal(absorbedUsd('Sellers', 10, 2, 100), 800);
+  assert.equal(absorbedUsd('Buyers', 10, 8, 100), 800);
+  assert.equal(absorbedUsd('Sellers', 10, 10, 100), 0);
+});
+
+test('OKX liquidation history uses the live side, contract size and fill price', () => {
+  assert.equal(okxUnderlying('BTC-USDT-SWAP'), 'BTC-USDT');
+  assert.equal(okxLiquidationUrl('BTC-USDT', 1000), 'https://www.okx.com/api/v5/public/liquidation-orders?instType=SWAP&uly=BTC-USDT&state=filled&limit=100&after=1000');
+  const rows = parseOkxLiquidations({
+    code: '0',
+    data: [{
+      instId: 'BTC-USDT-SWAP',
+      details: [
+        { posSide: 'long', side: 'sell', sz: '2', bkPx: '50000', ts: '1700000000000' },
+        { posSide: 'short', side: 'buy', sz: '1', bkPx: '51000', ts: '1700000001000' },
+        { posSide: 'net', side: 'sell', sz: '1', bkPx: '49000', ts: '1700000002000' },
+      ],
+    }, { instId: 'ETH-USDT-SWAP', details: [{ posSide: 'long', sz: '9', bkPx: '1', ts: '1' }] }],
+  }, 'BTC-USDT-SWAP', 'okx:BTC-USDT-SWAP', 0.01);
+  assert.equal(rows?.length, 3);
+  assert.deepEqual(rows?.[0], { instrumentId: 'okx:BTC-USDT-SWAP', t: 1_700_000_000_000, side: 'long', price: 50_000, amount: 0.02, notionalUsd: 1000, kind: 'fill' });
+  assert.equal(rows?.[1]?.side, 'short');
+  assert.equal(rows?.[1]?.amount, 0.01);
+  assert.equal(rows?.[2]?.side, 'long');
+  assert.equal(parseOkxLiquidations({ code: '1' }, 'BTC-USDT-SWAP', 'okx:BTC-USDT-SWAP', 0.01), null);
+});
+
+test('Bitget v3 liquidation amount is quote currency and buy means a long was closed', () => {
+  const feed = new BitgetLiquidations();
+  const got: LiquidationEvent[] = [];
+  feed.onLiquidation = event => got.push(event);
+  feed.onMessage(JSON.stringify({ action: 'update', arg: { instType: 'usdt-futures', topic: 'liquidation' }, data: [
+    { symbol: 'BTCUSDT', side: 'buy', price: '50000', amount: '1000', ts: '1700000000000' },
+    { symbol: 'ETHUSDT', side: 'sell', price: '3000', amount: '900', ts: '1700000000001' },
+    { symbol: 'BTCUSDT', side: 'sell', price: '49000', amount: '490', ts: '1700000000002' },
+  ] }));
+  assert.equal(got.length, 2);
+  assert.equal(got[0]?.side, 'long');
+  assert.equal(got[0]?.notionalUsd, 1000);
+  assert.equal(got[0]?.amount, 0.02);
+  assert.equal(got[1]?.side, 'short');
+});
+
+test('vision daily files cover completed days only, and parse aggTrades and open interest', () => {
+  const now = Date.UTC(2026, 11, 28, 12);
+  assert.deepEqual(visionDays(Date.UTC(2026, 11, 26), Date.UTC(2026, 11, 28, 12), now), ['2026-12-26', '2026-12-27']);
+  assert.equal(visionAggTradesUrl('BTCUSDT', '2026-12-27'), 'https://data.binance.vision/data/futures/um/daily/aggTrades/BTCUSDT/BTCUSDT-aggTrades-2026-12-27.zip');
+  const trades = parseVisionAggTrades('agg_trade_id,price,quantity,first_trade_id,last_trade_id,transact_time,is_buyer_maker\n1,100,2,1,1,1000,true\n2,101,1,2,2,2000,false\n', 0, 1500);
+  assert.equal(trades.length, 1);
+  assert.equal(trades[0]?.side, 'sell');
+  assert.equal(trades[0]?.notionalUsd, 200);
+  const oi = parseVisionMetrics('create_time,symbol,sum_open_interest\n2026-12-27 03:05:00,BTCUSDT,10\n');
+  assert.equal(oi[0]?.base, 10);
+  assert.equal(oi[0]?.t, Date.parse('2026-12-27T03:05:00Z'));
+});
+
+test('gold, NAS100 and EURUSD read the Mac history folder, and a public coin still uses the history service', () => {
+  assert.equal(historyUrl('XAU', ''), '');
+  assert.equal(historyUrl('NAS100', ''), '');
+  assert.equal(historyUrl('EURUSD', ''), '');
+  assert.equal(historyUrl('BTC', ''), 'https://history.hiverust.dev/v1/btc');
+});

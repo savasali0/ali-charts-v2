@@ -36,7 +36,7 @@ const SEEN_MAX = 20_000;
 const PRICE_FRESH_MS = 60_000;
 
 /** The venues that publish liquidations, and how completely (the rest publish none). */
-export const LIQUIDATION_COVERAGE: Readonly<Record<string, 'all' | 'throttled'>> = { binance: 'throttled', bybit: 'all', okx: 'all', deribit: 'all' };
+export const LIQUIDATION_COVERAGE: Readonly<Record<string, 'all' | 'throttled'>> = { binance: 'throttled', bybit: 'all', okx: 'all', deribit: 'all', bitget: 'throttled' };
 
 export const toWire = (l: Liquidation): WireLiquidation => [l.t, l.id, l.side, l.price, l.usd, l.reported, l.kind];
 

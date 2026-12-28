@@ -22,7 +22,14 @@ const RECORDED = new Set(RECORDED_COINS);
  * The history address for a coin in use, or '' when there is none: a local service may stand in while testing (`?history=http://127.0.0.1:8791/v1`,
  * or one coin's folder there, `.../v1/btc`, which names the same service), and `?history=off` turns it off.
  */
+/** Coins the public history service does not keep. The Mac recorder serves them at `/ali-history/v1/<coin>/`. */
+export const ALI_HISTORY_COINS: readonly string[] = ['XAU', 'NAS100', 'EURUSD'];
+
 export function historyUrl(coin: string, search: string = typeof location === 'undefined' ? '' : location.search): string {
+  if (ALI_HISTORY_COINS.includes(coin)) {
+    // Empty here: the page fills `/ali-history` only when the Mac relay is serving it. A plain file host has no such folder.
+    return '';
+  }
   if (!RECORDED.has(coin)) return '';
   const folder = `/${coin.toLowerCase()}`;
   const asked = new URLSearchParams(search).get('history');

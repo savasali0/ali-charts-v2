@@ -1,4 +1,5 @@
 import { aggregateCandles, aggregateOi, withLiveOi, type Candle, type CandleRow, type OiBar, type OiRow } from './series.ts';
+import { binanceFuturesMirror, binanceFuturesRest, locationBlocked, noteFuturesRestBlocked } from './venue-reach.ts';
 import { BTC, type CoinVenue, type Listing } from './coins.ts';
 import { hyperliquidOneSide } from './oi-sides.ts';
 
@@ -33,7 +34,22 @@ function socketRequest(url: string, body: string, timeoutMs: number): Promise<un
 export const webGet: Fetcher = async (url, init) => {
   if (url.startsWith('wss://')) return socketRequest(url, init?.body ?? '', 15_000);
   const timeout = AbortSignal.timeout(15_000);
-  const response = await fetch(url, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout });
+  const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
+  const asked = binanceFuturesRest(url);
+  let response: Response;
+  try { response = await fetch(asked, { ...init, signal }); }
+  catch (error) {
+    const mirror = binanceFuturesMirror(url);
+    if (!mirror || asked !== url) throw error;
+    noteFuturesRestBlocked();
+    response = await fetch(mirror, { ...init, signal });
+  }
+  // `fapi.binance.com` answers 451 from some regions; the same public path on `www.binance.com` still serves it.
+  if (!response.ok) {
+    const mirror = binanceFuturesMirror(url), body = (await response.text().catch(() => '')).slice(0, 500);
+    if (mirror && asked === url && locationBlocked(response.status, body)) { noteFuturesRestBlocked(); response = await fetch(mirror, { ...init, signal }); }
+    else throw Object.assign(new Error(`HTTP ${response.status}`), { status: response.status, body });
+  }
   // The status and the start of the answer go with the error: a venue may say why in it (Gate answers a contract it does not list with a
   // 400 that says `CONTRACT_NOT_FOUND`).
   if (!response.ok) throw Object.assign(new Error(`HTTP ${response.status}`), { status: response.status, body: (await response.text().catch(() => '')).slice(0, 500) });
@@ -293,8 +309,16 @@ export async function fetchOiHistory(instrumentId: string, tfMs: number, from: n
   };
   if (venue === 'binance') {
     const period = nativeInterval({ intervals: BINANCE_OI_PERIODS }, Math.max(tfMs, 300_000)) ?? 300_000;
-    for (const r of rowsOf(await get(`https://fapi.binance.com/futures/data/openInterestHist?symbol=${market.symbol}&period=${BINANCE_OI_PERIODS[period]}&limit=500&endTime=${to}`), true, []))
-      take(num(at(r, 'timestamp')), num(at(r, 'sumOpenInterest')));
+    try {
+      for (const r of rowsOf(await get(`https://fapi.binance.com/futures/data/openInterestHist?symbol=${market.symbol}&period=${BINANCE_OI_PERIODS[period]}&limit=500&endTime=${to}`), true, []))
+        take(num(at(r, 'timestamp')), num(at(r, 'sumOpenInterest')));
+    } catch (error) {
+      // REST refused: the daily metrics files on data.binance.vision still hold open interest for completed days.
+      const { fetchVisionOi } = await import('./binance-vision.ts');
+      const rows = await fetchVisionOi(market.symbol, from, to);
+      if (!rows.length) throw error;
+      for (const row of rows) take(row.t, row.base);
+    }
   } else if (venue === 'bybit' && !market.inverse) {
     // (An inverse perpetual's history is in USD with no price to put it in coins at: its part starts when sampling does, as Deribit's.)
     const period = nativeInterval({ intervals: BYBIT_OI_PERIODS }, Math.max(tfMs, 300_000)) ?? 300_000;

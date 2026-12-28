@@ -67,6 +67,8 @@ export type FeedsOut =
    * `columnsEarly`: the map's columns were answered meanwhile from the newest recordings alone (`Engine.preview`), to be asked again.
    */
   | { type: 'history'; tiles?: TilesInfo | null; hourBooks?: boolean; columnsEarly?: boolean }
+  /** Hours of the recorded history that arrived after the page opened, and tiles found late: the panes ask again. */
+  | { type: 'late'; from: number; to: number; tiles?: TilesInfo | null; hourBooks?: boolean }
   /** The engine could not be started: nothing will be answered, so the page should say so instead of waiting. */
   | { type: 'failed'; error: string }
   | { type: 'levels'; frame: LevelsFrame }

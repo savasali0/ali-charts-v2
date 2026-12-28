@@ -4,7 +4,7 @@ import { farSource } from './far-book.ts';
 import { FullBook, fullSnapshotUrl, fullTopic, parseFullDelta, parseFullSnapshot, type FullAction, type SnapshotResult } from './bybit-full-book.ts';
 import { BookSide } from './book-side.ts';
 import { hyperliquidBookStep, hyperliquidLevelBounds } from '../analytics/hyperliquid-bounds.mts';
-import { BINANCE_SPOT_MARKET_REST, BINANCE_SPOT_MARKET_WS_ORIGIN, binanceSpotStream, binanceTopDepthUrl, binanceTopLevels, bybitCappedFrame, bybitCappedTopic, locationBlocked } from './venue-reach.ts';
+import { BINANCE_SPOT_MARKET_REST, BINANCE_SPOT_MARKET_WS_ORIGIN, binanceDepthOverSocket, binanceFuturesMirror, binanceSpotStream, binanceTopDepthUrl, binanceTopLevels, bybitCappedFrame, bybitCappedTopic, locationBlocked } from './venue-reach.ts';
 
 /**
  * The venues the browser connects to itself: public order-book and trade feeds for one coin (BTC unless the page was opened on another).
@@ -96,12 +96,24 @@ export class BinancePerpConnector extends MarketBook {
     const generation = this.generation;
     if (this.#loadingFor === generation) return; this.#loadingFor = generation;
     try {
-      const response = await fetch(`https://fapi.binance.com/fapi/v1/depth?symbol=${this.symbol}&limit=1000`, { signal: AbortSignal.timeout(10_000) });
+      const depthUrl = `https://fapi.binance.com/fapi/v1/depth?symbol=${this.symbol}&limit=1000`;
+      let response = await fetch(depthUrl, { signal: AbortSignal.timeout(10_000) });
       if (!response.ok) {
         const text = await response.text().catch(() => '');
-        // 451 (and a country-block 403) means the diff book can never sync. Reconnect on the top-20 stream instead of retrying the same snapshot.
-        if (locationBlocked(response.status, text)) { this.#partial = true; this.fail('futures REST geo-blocked; using the top-20 book'); return; }
-        throw new Error(`snapshot HTTP ${response.status}`);
+        const mirror = binanceFuturesMirror(depthUrl);
+        // 451 on fapi: the same snapshot on www.binance.com, then the top-20 stream if that host refuses too.
+        if (mirror && locationBlocked(response.status, text)) response = await fetch(mirror, { signal: AbortSignal.timeout(10_000) });
+        if (!response.ok) {
+          const again = await response.text().catch(() => '');
+          if (locationBlocked(response.status, again) || locationBlocked(response.status, text)) {
+            // The futures WebSocket API serves the same 1,000-level snapshot where REST is refused. Top 20 only if that fails too.
+            const snap = await binanceDepthOverSocket(this.symbol);
+            if (generation !== this.generation) return;
+            if (snap) { this.seed(snap.lastUpdateId, snap.bids, snap.asks); return; }
+            this.#partial = true; this.fail('futures REST geo-blocked; using the top-20 book'); return;
+          }
+          throw new Error(`snapshot HTTP ${response.status}`);
+        }
       }
       const body = this.record(await response.json()); if (!body) throw new Error('snapshot not an object');
       // An answer for a connection that has since ended or been replaced would put the new one on a book from another moment and call it live.
@@ -508,6 +520,30 @@ export class BitgetConnector extends BitgetBook {
   readonly id = 'bitget'; readonly name = 'Bitget'; readonly marketType = 'perpetual' as const; protected readonly instType = 'USDT-FUTURES';
   constructor(market: Market = btc('bitget')) { super(market); }
 }
+/**
+ * Bitget USDT futures liquidations, on the v3 public socket (the v2 socket has no liquidation channel). Each second carries at most the
+ * largest long and the largest short. `side` is the position closed: buy is a long, sell is a short. `amount` is quote currency.
+ */
+export class BitgetLiquidations extends TradeFeed {
+  readonly id = 'bitget'; readonly name = 'Bitget'; readonly quote = 'USDT'; readonly marketType = 'perpetual' as const;
+  constructor(market: Market = btc('bitget')) { super(market); }
+  protected url() { return 'wss://ws.bitget.com/v3/ws/public'; }
+  protected open(send: (p: unknown) => void) { send({ op: 'subscribe', args: [{ instType: 'usdt-futures', topic: 'liquidation', symbol: this.symbol }] }); }
+  override keepalive() { return { everyMs: 25_000, frame: () => 'ping' }; }
+  protected override silenceMs() { return 10 * 60_000; }
+  onMessage(text: string) {
+    if (text === 'pong') return;
+    const m = this.record(JSON.parse(text)); if (!m) return;
+    if (this.record(m.arg)?.topic !== 'liquidation') return;
+    for (const item of Array.isArray(m.data) ? m.data : []) {
+      const d = this.record(item); if (!d || d.symbol !== this.symbol) continue;
+      const price = num(d.price), usd = num(d.amount), t = num(d.ts);
+      const side = d.side === 'buy' ? 'long' : d.side === 'sell' ? 'short' : null;
+      if (side && price > 0 && usd > 0 && Number.isFinite(t)) this.emitLiquidation({ t, side, price, amount: usd / price, notionalUsd: usd, kind: 'fill' });
+    }
+    this.touch();
+  }
+}
 export class BitgetSpotConnector extends BitgetBook {
   readonly id = 'bitgetspot'; readonly name = 'Bitget spot'; readonly marketType = 'spot' as const; protected readonly instType = 'SPOT';
   constructor(market: Market = btc('bitgetspot')) { super(market); }
@@ -751,7 +787,7 @@ const VENUE_SPECS: readonly (Omit<BrowserVenue, 'listed' | 'make'> & { id: Marke
   { id: 'binance', name: 'Binance', kind: 'perp', recommended: true, probe: { url: 'https://fapi.binance.com/fapi/v1/ping' }, make: m => ({ book: new BinancePerpConnector(m), feeds: [new BinancePerpTrades(m)], liquidations: [new BinanceLiquidations(m)] }) },
   { id: 'bybit', name: 'Bybit', kind: 'perp', recommended: true, probe: { url: 'https://api.bybit.com/v5/market/time' }, make: m => ({ book: new BybitConnector(m), feeds: [] }) },
   { id: 'okx', name: 'OKX', kind: 'perp', recommended: true, probe: { url: 'https://www.okx.com/api/v5/public/time' }, make: m => ({ book: new OkxConnector(m), feeds: [] }) },
-  { id: 'bitget', name: 'Bitget', kind: 'perp', recommended: true, probe: { url: 'https://api.bitget.com/api/v2/public/time' }, make: m => ({ book: new BitgetConnector(m), feeds: [] }) },
+  { id: 'bitget', name: 'Bitget', kind: 'perp', recommended: true, probe: { url: 'https://api.bitget.com/api/v2/public/time' }, make: m => ({ book: new BitgetConnector(m), feeds: [], liquidations: [new BitgetLiquidations(m)] }) },
   { id: 'hyperliquid', name: 'Hyperliquid', kind: 'perp', recommended: true, probe: { url: 'https://api.hyperliquid.xyz/info', init: { ...POST_JSON, body: JSON.stringify({ type: 'l2Book', coin: 'BTC' }) } }, make: m => ({ book: new HyperliquidConnector(m), feeds: [] }) },
   { id: 'deribit', name: 'Deribit', kind: 'perp', recommended: true, probe: { url: 'https://www.deribit.com/api/v2/public/get_time' }, make: m => ({ book: new DeribitConnector(m), feeds: [] }) },
   { id: 'binancespot', name: 'Binance spot', kind: 'spot', recommended: true, probe: { url: `${BINANCE_SPOT_MARKET_REST}/api/v3/ping` }, make: m => ({ book: new BinanceSpotBook(m), feeds: [new BinanceSpotTrades(m)] }) },

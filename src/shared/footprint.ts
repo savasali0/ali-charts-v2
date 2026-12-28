@@ -482,6 +482,23 @@ export class FootprintRecorder {
   get instruments(): string[] { return [...this.#sums.keys()]; }
   /** Whether the minute starting at `t` has rows for `id` (in memory or in the store). */
   holds(id: string, t: number): boolean { return this.#sums.get(id)?.has(t) === true; }
+  /** Minutes of the recorded history that came in after the engine started: kept where this recorder holds none of that minute. */
+  adopt(rows: readonly FootprintMinuteRow[]): { inst: string; t: number }[] {
+    const taken: { inst: string; t: number }[] = [];
+    for (const row of rows) {
+      if (this.holds(row.inst, row.t)) continue;
+      if (!this.#steps.has(row.inst)) this.#steps.set(row.inst, row.step);
+      else if (this.#steps.get(row.inst) !== row.step) continue;
+      const stats = current(row.stats);
+      if (stats) this.#minuteStats(row.inst).set(row.t, stats);
+      const { bins, counted } = binsOfRow(row);
+      if (row.t >= this.#hotFrom) this.#minute(row.inst).set(row.t, bins);
+      this.#minuteSums(row.inst).set(row.t, sumOf(bins, counted));
+      this.#forgetHour(row.inst, row.t);
+      taken.push({ inst: row.inst, t: row.t });
+    }
+    return taken;
+  }
   /** The first and the last minute recorded for `id` (Infinity and -Infinity when none is). */
   #recordedSpan(id: string): { first: number; last: number } {
     let first = Infinity, last = -Infinity;

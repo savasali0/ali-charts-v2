@@ -152,6 +152,7 @@ export class BrowserSource implements DataSource, VenueControl {
         case 'ready': this.#started = true; ready(); break;
         case 'recordings': this.persisted = message.persisted; this.#openedAt = Date.now(); break;
         case 'history': this.#historyIn = true; this.#hourBooks = message.hourBooks ?? true; this.#archive?.setInfo(message.tiles ?? null); this.#handlers?.onHistory?.(message.columnsEarly === true); break;
+        case 'late': if (message.tiles) this.#archive?.setInfo(message.tiles); if (message.hourBooks !== undefined) this.#hourBooks = message.hourBooks; this.#handlers?.onHistory?.(true); break;
         case 'failed': this.#fail(new Error(message.error)); break;
         case 'levels': this.#levels = message.frame; this.#handlers?.onLevels(message.frame); break;
         case 'tick': {

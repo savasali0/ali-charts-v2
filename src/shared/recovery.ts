@@ -15,6 +15,7 @@
  * limits (`bucket`: OKX's swap and spot share one endpoint and one limit) paced well inside what it publishes. A gap the budget did not reach stays a gap, visibly.
  */
 import type { CoinVenue, Listing } from './coins.ts';
+import { binanceFuturesMirror, locationBlocked } from './venue-reach.ts';
 import { complement, type CoverGap, type SeamTrade } from './coverage.ts';
 import { OrderBuilder, type MarketOrder } from './orders.ts';
 
@@ -174,7 +175,12 @@ const REQUEST_MS = 10_000;
 /** A venue's answer: its status and parsed body (null when it was not JSON). Rejects when the request did not complete. */
 export type HistoryFetch = (request: PageRequest, signal: AbortSignal) => Promise<{ ok: boolean; status: number; body: unknown }>;
 export const webHistoryFetch: HistoryFetch = async (request, signal) => {
-  const response = await fetch(request.url, { ...request.init, signal, cache: 'no-store' });
+  let response = await fetch(request.url, { ...request.init, signal, cache: 'no-store' });
+  if (!response.ok) {
+    const mirror = binanceFuturesMirror(request.url), text = await response.text().catch(() => '');
+    if (mirror && locationBlocked(response.status, text)) response = await fetch(mirror, { ...request.init, signal, cache: 'no-store' });
+    else { try { return { ok: false, status: response.status, body: JSON.parse(text) }; } catch { return { ok: false, status: response.status, body: null }; } }
+  }
   return { ok: response.ok, status: response.status, body: await response.json().catch(() => null) };
 };
 
