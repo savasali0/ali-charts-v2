@@ -45,6 +45,10 @@ export function historyUrl(coin: string, search: string = typeof location === 'u
 }
 
 /** The history folder the page asks the worker to read: the public service, or the Mac relay for gold, NAS100 and EURUSD. */
-export function historyAddress(coin: string, relay: string, search?: string): string {
-  return historyUrl(coin, search) || (relay ? `${relay}/ali-history/v1/${coin.toLowerCase()}` : '');
+export function historyAddress(coin: string, relay: string, search: string = typeof location === 'undefined' ? '' : location.search): string {
+  const published = historyUrl(coin, search);
+  if (published) return published;
+  // The Mac relay keeps gold, NAS100 and EURUSD only. `?history=off` turns every history folder off.
+  if (!relay || !ALI_HISTORY_COINS.includes(coin) || new URLSearchParams(search).get('history') === 'off') return '';
+  return `${relay.replace(/\/+$/, '')}/ali-history/v1/${coin.toLowerCase()}`;
 }

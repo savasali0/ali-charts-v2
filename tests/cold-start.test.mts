@@ -147,6 +147,10 @@ test('gold, NAS100 and EURUSD have no public history folder, and the Mac relay f
   for (const coin of ['XAU', 'NAS100', 'EURUSD']) {
     assert.equal(historyAddress(coin, '', ''), '');
     assert.equal(historyAddress(coin, relay, ''), `${relay}/ali-history/v1/${coin.toLowerCase()}`);
+    assert.equal(historyAddress(coin, `${relay}/`, ''), `${relay}/ali-history/v1/${coin.toLowerCase()}`);
+    assert.equal(historyAddress(coin, relay, '?history=off'), '');
   }
   assert.equal(historyAddress('BTC', relay, ''), 'https://history.hiverust.dev/v1/btc');
+  assert.equal(historyAddress('BTC', relay, '?history=off'), '');
+  assert.equal(historyAddress('HYPE', relay, ''), 'https://history.hiverust.dev/v1/hype');
 });
