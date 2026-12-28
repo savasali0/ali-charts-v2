@@ -1,5 +1,5 @@
 import { aggregateCandles, aggregateOi, withLiveOi, type Candle, type CandleRow, type OiBar, type OiRow } from './series.ts';
-import { binanceFuturesMirror, binanceFuturesRest, locationBlocked, noteFuturesRestBlocked } from './venue-reach.ts';
+import { binanceFuturesMirror, binanceFuturesRest, locationBlocked, locationBlockedError, noteFuturesRestBlocked } from './venue-reach.ts';
 import { BTC, type CoinVenue, type Listing } from './coins.ts';
 import { hyperliquidOneSide } from './oi-sides.ts';
 
@@ -41,8 +41,11 @@ export const webGet: Fetcher = async (url, init) => {
   catch (error) {
     const mirror = binanceFuturesMirror(url);
     if (!mirror || asked !== url) throw error;
-    noteFuturesRestBlocked();
-    response = await fetch(mirror, { ...init, signal });
+    // A 451 without CORS headers fails the fetch. Retry the site host, and remember it only when that host answers:
+    // an ordinary network error must not send every later request to the mirror.
+    try { response = await fetch(mirror, { ...init, signal }); }
+    catch { throw error; }
+    if (response.ok) noteFuturesRestBlocked();
   }
   // `fapi.binance.com` answers 451 from some regions; the same public path on `www.binance.com` still serves it.
   if (!response.ok) {
@@ -313,7 +316,8 @@ export async function fetchOiHistory(instrumentId: string, tfMs: number, from: n
       for (const r of rowsOf(await get(`https://fapi.binance.com/futures/data/openInterestHist?symbol=${market.symbol}&period=${BINANCE_OI_PERIODS[period]}&limit=500&endTime=${to}`), true, []))
         take(num(at(r, 'timestamp')), num(at(r, 'sumOpenInterest')));
     } catch (error) {
-      // REST refused: the daily metrics files on data.binance.vision still hold open interest for completed days.
+      // A rate limit or a bad answer still fails, so the sampler tries again. Vision files are only for a location block.
+      if (!locationBlockedError(error)) throw error;
       const { fetchVisionOi } = await import('./binance-vision.ts');
       const rows = await fetchVisionOi(market.symbol, from, to);
       if (!rows.length) throw error;

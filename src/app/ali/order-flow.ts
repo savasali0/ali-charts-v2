@@ -26,9 +26,10 @@ async function binanceKlines(url: string): Promise<unknown> {
     // A 451 without CORS headers is a failed fetch, the same as a blocked host.
     if (!mirror || asked !== url) return null;
   }
-  noteFuturesRestBlocked();
   const again = await fetch(mirror, { signal: AbortSignal.timeout(10_000) });
-  return again.ok ? again.json() : null;
+  if (!again.ok) return null;
+  noteFuturesRestBlocked();
+  return again.json();
 }
 
 /**
