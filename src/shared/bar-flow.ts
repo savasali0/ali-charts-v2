@@ -18,3 +18,26 @@ export function barAbsorbed(open: number, high: number, low: number, close: numb
   const followed = (close - open) * Math.sign(delta) >= range * 0.2;
   return !followed;
 }
+
+/** A kline as the order-flow inputs read it: [open time, open, high, low, close, volume, taker buy volume]. */
+export type FlowBar = readonly [t: number, open: number, high: number, low: number, close: number, volume: number, takerBuy: number];
+/** One absorbed bar's points at its window's median volume, and the most a heavier bar's volume (in medians) can multiply them by. */
+export const ABS_POINTS = 0.15, ABS_VOLX_MAX = 2.5;
+export interface AbsorbedBar<T> { bar: T; delta: number; volX: number }
+/**
+ * A window's absorption input (-1 to 1, sellers absorbed positive) and the bars behind it: volume in the window's top quarter, taker flow at
+ * least 12 % one-sided, and a close that did not travel with the takers. Read by the live panel (order-flow.ts) and by the backtest behind its
+ * percentages (tools/ali/edge-research), so the two cannot drift apart. Changing it means measuring those percentages again.
+ */
+export function windowAbsorption<T extends FlowBar>(bars: readonly T[]): { abs: number; hits: AbsorbedBar<T>[] } {
+  const vols = bars.map(k => k[5]).sort((x, y) => x - y), heavy = vols[Math.floor(vols.length * 0.75)] ?? Infinity, medV = vols[Math.floor(vols.length / 2)] ?? 0;
+  let abs = 0; const hits: AbsorbedBar<T>[] = [];
+  for (const bar of bars) {
+    const delta = 2 * bar[6] - bar[5];
+    if (bar[5] < heavy || !(bar[5] > 0) || Math.abs(delta) / bar[5] < 0.12 || !barAbsorbed(bar[1], bar[2], bar[3], bar[4], delta)) continue;
+    const volX = medV > 0 ? bar[5] / medV : 1;
+    abs += (delta < 0 ? ABS_POINTS : -ABS_POINTS) * Math.min(ABS_VOLX_MAX, volX);
+    hits.push({ bar, delta, volX });
+  }
+  return { abs: Math.max(-1, Math.min(1, abs)), hits };
+}

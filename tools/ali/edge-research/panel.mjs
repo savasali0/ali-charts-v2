@@ -1,5 +1,6 @@
 // One symbol's 5-minute research panel: candidate signals (all known at the bar's close) and forward targets. Cached as cache/<SYM>.panel.json.
 import fs from 'node:fs'; import { loadBase, ROOT, M5 } from './data.mjs';
+import { windowAbsorption } from '../../../src/shared/bar-flow.ts';   // the live panel's own absorption rule
 export const WS = { '15m': 3, '1h': 12, '4h': 48, '1d': 288 }, HS = { '15m': 3, '1h': 12, '4h': 48, '1d': 288 };
 const clamp = (x, a = -1, b = 1) => Math.max(a, Math.min(b, x));
 const STEP = 0.00035, MAINT = 0.004, TIERS = [[5, 0.1], [10, 0.25], [25, 0.3], [50, 0.22], [100, 0.13]];
@@ -31,8 +32,7 @@ export function build(sym) {
     // the app's divergence and kline absorption (order-flow.ts klParts) on the window
     col(`div_${w}`, i => { if (i < W + 60) return NaN; const v = sum(cV, i, W), cv = v > 0 ? clamp(sum(cD, i, W) / v * 4) : 0, bm = sum(cR, i, 60) / 60, ps = clamp((c[i] - B[i - W + 1][1]) / (bm * Math.sqrt(W / 4)));
       return Math.abs(ps) > 0.25 && Math.abs(cv) > 0.2 && Math.sign(ps) !== Math.sign(cv) ? -Math.sign(ps) * Math.min(1, (Math.abs(ps) + Math.abs(cv)) / 2) : 0; });
-    col(`kabs_${w}`, i => { if (i < W) return NaN; const vs = []; for (let j = i - W + 1; j <= i; j++) vs.push(B[j][5]); vs.sort((a, b) => a - b); const heavy = vs[Math.floor(vs.length * 0.75)]; let a = 0;
-      for (let j = i - W + 1; j <= i; j++) { const k = B[j], dl = 2 * k[6] - k[5]; if (k[5] < heavy || !(k[5] > 0) || Math.abs(dl) / k[5] < 0.12) continue; const mv = k[4] - k[1], rg = Math.max(1e-9, k[2] - k[3]); if (Math.sign(mv) !== Math.sign(dl) || Math.abs(mv) < rg * 0.2) a += dl < 0 ? 0.3 : -0.3; } return clamp(a); });
+    col(`kabs_${w}`, i => i < W ? NaN : windowAbsorption(B.slice(i - W + 1, i + 1)).abs);
   }
   // metrics
   const met = i => d.met[t[i]] ?? d.met[t[i] - M5];
