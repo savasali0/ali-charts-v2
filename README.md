@@ -137,6 +137,7 @@ Full local setup (built page, relay and history services):
 ```bash
 npm run build             # typecheck, Node build, Vite build
 node tools/ali/server.mjs # → http://127.0.0.1:5180
+npm run history:record    # optional: record BTC, XAU, NAS100 and EURUSD history (keeps running; stop with Ctrl+C)
 npm run hl:record         # optional: Hyperliquid wallet recorder
 node tools/ali/ml-l4.mjs  # optional: MarketLens L4 aggregator (BTC)
 node tools/ali/fp-archive.mjs   # optional: footprint archive
@@ -147,6 +148,12 @@ node tools/ali/fp-archive.mjs   # optional: footprint archive
 **No API keys are required.** Everything reads free public market data. Exchanges that are unreachable from your network are shown as offline
 and the rest keep working.
 
+### Your own BTC history
+
+BTC history normally comes from a public service. While `history:record` runs, this computer keeps its own copy too, and a page served by
+`server.mjs` loads that copy whenever the public service does not answer. Open `http://127.0.0.1:5180/?coin=BTC&history=own` to read only
+your own recording. The order book cannot be recorded after the fact: hours when the recorder or the computer was off stay empty.
+
 ## Configuration
 
 Copy `.env.example` to `.env` and change what you need. All settings are optional. The main ones:
@@ -156,6 +163,9 @@ Copy `.env.example` to `.env` and change what you need. All settings are optiona
 | `PORT` / `HOST` | `5180` / `127.0.0.1` | Where `server.mjs` listens |
 | `ALI_HL_DIR` | `~/charting/hl-data` | Wallet recorder and L4 output |
 | `ALI_HISTORY_DIR` | `~/charting/history` | Recorded candle / book history |
+| `ALI_HISTORY_COINS` | `BTC,XAU,NAS100,EURUSD` | Markets the history recorder keeps |
+| `ALI_HISTORY_DAYS` | `7` | Days of history kept; older hour files are deleted |
+| `ALI_BTC_BACKFILL_HOURS` | `1` | How far back missed BTC trades are read again (the other markets: `ALI_BACKFILL_HOURS`, 24) |
 | `ALI_FP_DIR` | `~/charting/fp-archive` | Footprint archive |
 | `ALI_ML_COINS` | `BTC` | Markets for the L4 aggregator |
 | `HYPERTRACKER_API_KEY` | *(empty)* | Optional paid data source inherited from upstream; off unless `ENABLE_HYPERTRACKER=true` |

@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { decodeHour, HOUR_MS } from '../src/app/browser/history-import.ts';
-import { HourWriter, storesFor } from '../src/server/ali/history-recorder.mts';
+import { chooseHistory, decodeHour, heldOf, HOUR_MS, importHistory } from '../src/app/browser/history-import.ts';
+import { BTC_STEP, HourWriter, recordingSteps, storesFor } from '../src/server/ali/history-recorder.mts';
+import { BTC, EXTRA_COINS } from '../src/shared/coins.ts';
+import { DepthRecorder } from '../src/shared/recorder.ts';
 import { relayUrl } from '../src/app/ali/relay.ts';
 
 const HOUR = 1_795_244_400_000;
@@ -53,4 +55,38 @@ test('exchange addresses go through the relay, anything else does not', () => {
   assert.equal(relayUrl('https://cdn.paddle.com/x.js', o), null);
   assert.equal(relayUrl('https://mac.example.ts.net:8443/ali-hl/XAU.json', o), null);
   assert.equal(relayUrl('https://evilbinance.com/x', o), null);
+});
+
+test('BTC is recorded on the public grid, and a restart keeps the grid the files are on', () => {
+  const fresh = recordingSteps(BTC, {});
+  assert.equal(fresh.size, 11);
+  assert.ok([...fresh.values()].every(step => step === BTC_STEP));
+  assert.equal(recordingSteps(BTC, { 'binance:BTCUSDT': 10 }).get('binance:BTCUSDT'), 10);
+  assert.equal(recordingSteps(EXTRA_COINS[0]!, {}).size, 0, 'gold takes its step from the price');
+});
+
+test('recorded BTC loads when the public service refuses, and its hours are left for that service to fill later', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ali-btc-')), now = HOUR + 30 * 60_000, id = 'binance:BTCUSDT';
+  const w = new HourWriter(dir, 'BTC', 7, () => now), recorder = new DepthRecorder({ store: storesFor(w).columns, now: () => now, steps: recordingSteps(BTC, w.steps) });
+  const side = (lo: number) => ({ lo: Float64Array.of(lo), hi: Float64Array.of(lo + 10), usd: Float64Array.of(5_000_000) });
+  for (const minute of [1, 2, 3]) recorder.sample([{ instrumentId: id, timestamp: HOUR + minute * 60_000, bids: side(60_000), asks: side(60_040) } as never], HOUR + minute * 60_000);
+  w.flush();
+  const asked: string[] = [];
+  const fetcher = async (url: string) => {
+    asked.push(url);
+    if (url.startsWith('https://public/')) return { ok: false, status: 403, json: async () => ({}), arrayBuffer: async () => new ArrayBuffer(0) };
+    const b = fs.readFileSync(path.join(dir, 'v1', url.slice('http://own/'.length)));
+    return { ok: true, status: 200, json: async () => JSON.parse(b.toString()) as unknown, arrayBuffer: async () => new Uint8Array(b).buffer };
+  };
+  const source = await chooseHistory(['https://public/btc', 'http://own/btc'], { fetcher });
+  assert.equal(source?.url, 'http://own/btc');
+  assert.equal(source.standIn, true);
+  const got: number[] = [];
+  const done = await importHistory({ url: source.url, latest: Promise.resolve(source.latest), held: heldOf([]), since: HOUR, now, fetcher, add: columns => { got.push(...columns.map(c => c.column.t)); return columns.length; } });
+  assert.deepEqual(got, [HOUR + 60_000, HOUR + 120_000]);
+  assert.deepEqual(done.steps, { [id]: BTC_STEP });
+  const none = await chooseHistory(['https://public/btc'], { fetcher });
+  assert.equal(none?.latest.error, 'latest.json: HTTP 403');
+  assert.ok(asked.includes('https://public/btc/latest.json'));
+  fs.rmSync(dir, { recursive: true, force: true });
 });

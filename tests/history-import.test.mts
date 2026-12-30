@@ -203,6 +203,7 @@ test('the address: the service on hiverust, a local stand-in or off from the pag
   assert.equal(historyUrl('BTC', '?history=http://127.0.0.1:8791/v1/btc/'), 'http://127.0.0.1:8791/v1/btc');
   assert.equal(historyUrl('BTC', '?history=https://evil.example/v1/btc'), 'https://history.hiverust.dev/v1/btc', 'only a local stand-in may replace it');
   assert.equal(historyUrl('BTC', '?history=off'), '');
+  assert.equal(historyUrl('BTC', '?history=own'), '', 'the local recorder alone');
   assert.equal(historyUrl('ADA', '?history=http://127.0.0.1:8791/v1/btc'), '', 'a coin the service does not record');
   // The other coins the service records (their trade side): each its own folder, on the service or a local stand-in.
   assert.equal(historyUrl('ETH', ''), OTHER_COINS_SERVED ? 'https://history.hiverust.dev/v1/eth' : '', 'the public address serves the other coins once its route does');

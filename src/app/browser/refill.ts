@@ -3,7 +3,7 @@ import { COLUMN_MS } from '../../shared/recorder.ts';
 import { importSince } from '../history-window.ts';
 import type { Recordings } from './idb.ts';
 import type { LateHours } from './late-hours.ts';
-import { HOUR_MS, heldOf, importHistory } from './history-import.ts';
+import { HOUR_MS, heldOf, importHistory, type HistorySource } from './history-import.ts';
 
 /**
  * What the page missed while it slept, and the minutes around opening that the history service had not written yet.
@@ -18,7 +18,7 @@ export class Refill {
   #opened: number | null = null;
   #running: Promise<void> | null = null;
   #retryAt = 0;
-  constructor(private readonly o: { engine: Engine; late: LateHours; kept: () => Recordings | null; url: string; hours: number; retentionMs: number; ready: Promise<void>; signal?: AbortSignal }) {}
+  constructor(private readonly o: { engine: Engine; late: LateHours; kept: () => Recordings | null; source: () => HistorySource | null; hours: number; retentionMs: number; ready: Promise<void>; signal?: AbortSignal }) {}
 
   missed(from: number, to: number): boolean { this.#owed.push({ from, to }); this.again(); return true; }
   again(): void {
@@ -63,20 +63,22 @@ export class Refill {
 
   /** Reads history up to the minute captured before the import. Returns that minute, which is the refill cutoff. */
   async #read(kept: Recordings, from: number): Promise<number> {
+    const source = this.o.source();
+    if (!source) throw new Error('no history service was chosen');
     const now = Date.now(), since = Math.max(importSince(now, this.o.hours, this.o.retentionMs), hourOf(from));
     const held = heldOf(this.o.engine.heldFrom(since).columns, this.o.engine.heldFrom(since).coverage, [], kept.importedHours());
     // Hours the sleep touched are read again even if an earlier visit marked them: the minutes inside the hole may be missing.
     for (let h = since; h < now; h += HOUR_MS) held.again.add(h);
     const epoch = kept.writeEpoch();
     const done = await importHistory({
-      url: this.o.url, held, since, now, budgetMs: 0, ...(this.o.signal ? { signal: this.o.signal } : {}),
+      url: source.url, held, since, now, budgetMs: 0, ...(this.o.signal ? { signal: this.o.signal } : {}),
       add: columns => this.o.late.addColumns(kept, columns),
       addRows: rows => this.o.late.addRows(kept, rows),
       landed: hour => this.o.late.landed(hour),
     });
     const total = done.rest ? await done.rest : done;
     if (total.error || total.failed) throw new Error(total.error ?? `${total.failed} hours could not be read`);
-    if (total.read.length) void kept.markImported(total.read, epoch);
+    if (total.read.length && !source.standIn) void kept.markImported(total.read, epoch);
     return minuteOf(now);
   }
 }

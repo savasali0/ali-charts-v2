@@ -3,7 +3,7 @@
 # back after a crash or a reboot. Run from the checkout (~/charting/lmf). Touches nothing else: not Kronos (port 7070), not Tailscale.
 #   com.alicharts.server        tools/ali/server.mjs on 127.0.0.1:5180: the page, the exchange relay, /ali-hl, /ali-history, /ali-fp
 #   com.alicharts.hl-recorder   tools/ali/hl-recorder.mjs: Hyperliquid wallets -> ~/charting/hl-data
-#   com.alicharts.history       src/server/ali/history-recorder.mts (built): XAU, NAS100, EURUSD recorded on the Mac -> ~/charting/history
+#   com.alicharts.history       src/server/ali/history-recorder.mts (built): BTC, XAU, NAS100, EURUSD recorded on the Mac -> ~/charting/history
 #   com.alicharts.fp-archive    tools/ali/fp-archive.mjs: past footprint (Binance USD-M aggTrades by the minute, 45 days) -> ~/charting/fp-archive
 #   com.alicharts.ml-l4       tools/ali/ml-l4.mjs: MarketLens L4 (BTC: every wallet's stops, take-profits, liquidation prices, book make-up) -> ~/charting/hl-data/ml, hist-ml, book-ml
 set -euo pipefail

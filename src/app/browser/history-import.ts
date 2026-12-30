@@ -568,6 +568,24 @@ export async function readLatest(url: string, { latestMs = 2_000, fetcher = (u, 
   } finally { clearTimeout(timer); signal?.removeEventListener('abort', stop); }
 }
 
+/** The history service a page reads: its folder, what its `latest.json` said, and whether it only stands in for one that did not answer. */
+export interface HistorySource { url: string; latest: LatestAnswer; standIn: boolean }
+
+/**
+ * The first of `urls` whose `latest.json` can be read and names recordings, all asked at once so a dead service costs the ones after it no
+ * time. With none, the first one and its error. The hours a stand-in gives are not marked read: it may hold parts of hours only, and the
+ * service before it can fill them another time.
+ */
+export async function chooseHistory(urls: readonly string[], options: { latestMs?: number; fetcher?: Fetch; signal?: AbortSignal } = {}): Promise<HistorySource | null> {
+  if (!urls.length) return null;
+  const asked = urls.map(url => readLatest(url, options));
+  for (const [i, answer] of asked.entries()) {
+    const latest = await answer;
+    if (latest.latest && (Object.keys(latest.latest.steps).length > 0 || (latest.latest.trades?.length ?? 0) > 0)) return { url: urls[i]!, latest, standIn: i > 0 };
+  }
+  return { url: urls[0]!, latest: await asked[0]!, standIn: false };
+}
+
 /**
  * Reads the hours the page lacks, newest first, and adds their minutes. Resolves at the budget or when every hour is in; hours still
  * missing keep loading (`rest`) and call `landed`. Never rejects.
