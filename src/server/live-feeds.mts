@@ -1,5 +1,6 @@
 /// <reference path="./ws-runtime.d.ts" />
 import { ORDERBOOK_VENUE_MAX_SELECTED } from '../core/orderbook-venue-controls.mts';
+import { binanceDepthOverSocket, binanceFuturesMirror, locationBlockedError } from '../shared/venue-reach.ts';
 import { gunzipSync } from 'node:zlib';
 import { FeedConfigurationRetired, LiveFeedOperationScope, retireLiveFeedSocket, waitForLiveFeedSocketOpen } from './live-feed-transport.mts';
 import {
@@ -38,6 +39,7 @@ import {
   normalizeBinanceExchangeInfo,
   normalizeBinanceDepth,
   normalizeBinanceDepthDelta,
+  normalizeBinanceTopDepth,
   normalizeBinanceAggTrade,
   normalizeBinanceKline,
   normalizeBinanceOpenInterest,
@@ -210,6 +212,8 @@ export interface LiveFeedSpec {
   instrumentId?: string; bookKey?: string; resolutionKey?: string; resolution?: string; nSigFigs?: unknown; mantissa?: unknown;
   sourceGrouping?: unknown; sourceDepth?: unknown; sourceInterval?: unknown; request: LiveFeedRequest;
   publicDepth?: boolean; serverHeartbeat?: boolean; configurationGeneration?: number;
+  /** USD-M diff depth could not take a REST snapshot (HTTP 451). Frames are absolute top-20 books instead. */
+  binanceTop?: boolean;
   /** Parse each frame before the routing checks, as a public depth feed's are (they read its topic, symbol and control events). */
   decodeFirst?: boolean;
   decode: (raw: unknown) => LiveNormalizedMessage | LiveNormalizedMessage[] | null;
@@ -1901,9 +1905,38 @@ export class LiveFeedManager {
       return message;
     } catch (error) {
       if (!isCurrent()) return null;
-      this.#setStatus('binance-depth', { state: 'unavailable', attempt: 0, nextRetryAt: null, lastError: feedError(error).message ?? String(error) });
+      const blocked = marketType !== 'spot' && family !== 'coinm' && locationBlockedError(error);
+      if (blocked) {
+        const snap = await binanceDepthOverSocket(String(symbol ?? 'BTCUSDT'));
+        if (!isCurrent()) return null;
+        if (snap) {
+          const message = normalizeBinanceDepth({ lastUpdateId: snap.lastUpdateId, bids: snap.bids, asks: snap.asks }, { symbol, marketType, family, metadata, receivedAt: this.now() });
+          const emitted = this.#emit('binance-depth', 'binance', message);
+          if (emitted !== false) {
+            const bridged = this.#replayBinanceDepth({ symbol, marketType, family, metadata }, message);
+            if (bridged !== null && bridged !== 'admission-denied') {
+              this.#setStatus('binance-depth', { state: bridged ? 'live' : 'snapshot', attempt: 0, nextRetryAt: null, lastSuccess: this.now(), lastError: null });
+              return message;
+            }
+          }
+        }
+        this.#degradeBinanceDepth(String(symbol ?? 'BTCUSDT'));
+      }
+      this.#setStatus('binance-depth', { state: 'unavailable', attempt: 0, nextRetryAt: null, lastError: blocked ? 'futures REST geo-blocked; using the top-20 book' : feedError(error).message ?? String(error) });
       return null;
     }
+  }
+
+  /** Point the Binance depth socket at `@depth20` after the REST snapshot is refused for this location. */
+  #degradeBinanceDepth(symbol: string): void {
+    const spec = this.specs.get('binance-depth');
+    if (!spec || spec.binanceTop || spec.marketType === 'spot' || spec.family === 'coinm') return;
+    spec.binanceTop = true;
+    const stream = `${symbol.toLowerCase()}@depth20@100ms`;
+    spec.request = { ...spec.request, url: `wss://fstream.binance.com/public/ws/${stream}`, stream };
+    // The diff-depth socket already open would otherwise keep delivering deltas that the top-book decoder would misread.
+    const feed = this.feeds.get('binance-depth');
+    if (feed) { feed.retired = true; this.#releaseTransport(feed); this.#scheduleReconnect('binance-depth'); }
   }
 
   /** Fetch a bounded public OHLC window and emit normalized history rows. */
@@ -1968,10 +2001,17 @@ export class LiveFeedManager {
 
   #requestRest(request: RequestDescriptor, venue: string, key: string = restRequestKey(request, venue)) {
     if (!this.rest && !this.restTransport) throw new AdapterTransportError('Exchange REST transport unavailable');
-    const pending = this.rest ? this.rest.request(request, { venue, key }) : this.restTransport!.request(exchangeRestRequest(request));
-    if (!this.running) return pending;
+    const send = (next: RequestDescriptor, nextKey: string): Promise<unknown> => Promise.resolve(this.rest ? this.rest.request(next, { venue, key: nextKey }) : this.restTransport!.request(exchangeRestRequest(next)));
+    const pending = send(request, key);
+    const mirror = typeof request.url === 'string' ? binanceFuturesMirror(request.url) : null;
+    // fapi.binance.com answers 451 from some regions; the same public path on www.binance.com still serves it.
+    const answered = mirror ? pending.catch((error: unknown) => {
+      if (!locationBlockedError(error)) throw error;
+      return send({ ...request, url: mirror }, `${key}|mirror`);
+    }) : pending;
+    if (!this.running) return answered;
     this.retainedDiagnosticsCache = null;
-    return this.#operationScope.wait(pending).finally(() => { this.retainedDiagnosticsCache = null; });
+    return this.#operationScope.wait(answered).finally(() => { this.retainedDiagnosticsCache = null; });
   }
 
   #statuses = new Map<string, LiveFeedStatus>();
@@ -3427,6 +3467,7 @@ export class LiveFeedManager {
       if (spec.venue === 'kucoin' && this.restTransport?.request) await this.syncKucoinPublicToken();
       if (spec.channel === 'depth' && spec.venue === 'binance') {
         if (await this.#open(id, spec) === false) return;
+        if (spec.binanceTop) return;
         const opened = this.feeds.get(id);
         const openedGeneration = opened?.generation;
         if (!opened || !this.#isCurrentBinanceDepthFeed(opened, openedGeneration) || this.specs.get(id) !== spec) return;
@@ -3488,6 +3529,7 @@ export class LiveFeedManager {
   #decodeHyperliquidTrades(raw: unknown, coin: string) { return normalizeHyperliquidTrades(this.#json(raw), { coin, receivedAt: this.now() }); }
   #decodeBinanceDepth(raw: unknown, options: AdapterOptions) {
     const payload = this.#json(raw), data = feedRecord(payload).data ?? payload;
+    if (this.specs.get('binance-depth')?.binanceTop) return normalizeBinanceTopDepth(data, { ...options, receivedAt: this.now() });
     return feedRecord(data).b || feedRecord(data).a
       ? normalizeBinanceDepthDelta(data, { ...options, receivedAt: this.now() })
       : normalizeBinanceDepth(data, { ...options, receivedAt: this.now() });

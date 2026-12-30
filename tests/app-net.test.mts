@@ -5,6 +5,8 @@ import { ServerSource } from '../src/app/server-source.ts';
 import { encodeColumns, encodeLt } from '../src/server/v2/wire.mts';
 import type { LtFrame } from '../src/app/wire.ts';
 import { COLUMNS_PER_REQUEST } from '../src/shared/columns.ts';
+import { webGet } from '../src/shared/history.ts';
+import { binanceFuturesRest } from '../src/shared/venue-reach.ts';
 
 const exact = (b: Buffer): ArrayBuffer => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer;
 
@@ -255,6 +257,27 @@ test('the line\'s weeks are read by the page from the exchange\'s days too, and 
     await assert.rejects(new ServerSource().priceHistory('binance:BTCUSDT', '1w', from, to), /failed: 400/);
     assert.ok(urls.some(u => u.includes('/api/v2/price-history?') && u.includes('tf=1w')), 'the exchange could not be read: the server is asked, and its refusal is the failure');
   } finally { Object.assign(globalThis, saved); }
+});
+
+test('a failed Binance futures fetch retries the site host, and a failure of both hosts is not remembered as a location block', async () => {
+  const saved = globalThis.fetch;
+  globalThis.fetch = (async () => { throw new TypeError('network down'); }) as typeof fetch;
+  try {
+    await assert.rejects(webGet('https://fapi.binance.com/fapi/v1/ping'), /network down/);
+    assert.equal(binanceFuturesRest('https://fapi.binance.com/fapi/v1/ping'), 'https://fapi.binance.com/fapi/v1/ping', 'both hosts failed: the next request still tries fapi');
+  } finally { globalThis.fetch = saved; }
+  const urls: string[] = [];
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input); urls.push(url);
+    if (url.startsWith('https://fapi.binance.com/')) throw new TypeError('network down');
+    return { ok: true, status: 200, json: async () => ({ ok: true }) } as unknown as Response;
+  }) as typeof fetch;
+  try {
+    const answer = await webGet('https://fapi.binance.com/fapi/v1/klines?symbol=BTCUSDT&interval=1d&limit=1');
+    assert.deepEqual(answer, { ok: true });
+    assert.ok(urls.some(u => u.startsWith('https://www.binance.com/')), 'the site host answered');
+    assert.equal(binanceFuturesRest('https://fapi.binance.com/fapi/v1/ping'), 'https://www.binance.com/fapi/v1/ping', 'a host that answered is remembered');
+  } finally { globalThis.fetch = saved; }
 });
 
 test('tracker questions go on the live socket once its server says it answers them: parts come as binary frames, the last settles, a refusal or a drop fails it, a given-up one is told to stop', async t => {

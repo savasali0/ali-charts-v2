@@ -106,7 +106,8 @@ export function aggregateOi(rows: Iterable<OiRow>, tfMs: number): OiBar[] {
   points.sort((a, b) => a.t - b.t);
   const buckets = new Map<number, OiBar>();
   for (const p of points) {
-    const key = Math.floor(p.t / tfMs) * tfMs; const bucket = buckets.get(key);
+    // The same buckets as candles (`bucketStart`): a week from Monday, a month from the 1st. Epoch flooring put a week on Thursday.
+    const key = bucketStart(p.t, tfMs); const bucket = buckets.get(key);
     if (!bucket) buckets.set(key, [key, p.o, p.h, p.l, p.c]);
     else { bucket[2] = Math.max(bucket[2], p.h); bucket[3] = Math.min(bucket[3], p.l); bucket[4] = p.c; }
   }

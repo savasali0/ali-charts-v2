@@ -4,6 +4,7 @@ import { gridStepFor } from './grid.ts';
 import { mergeByDistance } from './merge.ts';
 import type { LiquidationEvent } from './liquidations.ts';
 import { FarPoller, beyond, freshFar, pageShown, type FarBook, type FarSource } from './far-book.ts';
+import { BINANCE_SPOT_MARKET_REST, BINANCE_SPOT_MARKET_WS_ORIGIN } from './venue-reach.ts';
 
 export type ConnectorState = 'stopped' | 'connecting' | 'live' | 'error';
 /**
@@ -471,9 +472,10 @@ export class BinanceUsConnector extends BinanceDiffDepthConnector {
   protected readonly wsBase = 'wss://stream.binance.us:9443'; protected readonly restBase = 'https://api.binance.us';
 }
 
-/** Binance spot, the deepest spot book: the REST snapshot holds up to 5000 levels at a one-cent tick, and the diff stream keeps adding far ones. */
+/** Binance spot, the deepest spot book: the REST snapshot holds up to 5000 levels at a one-cent tick, and the diff stream keeps adding far ones.
+ * The market-data hosts, not `api.binance.com` / `stream.binance.com`: those are geo-blocked (HTTP 451) from restricted regions. */
 export class BinanceSpotConnector extends BinanceDiffDepthConnector {
   readonly id = 'binancespot'; readonly name = 'Binance spot'; readonly symbol = 'BTCUSDT'; readonly quote = 'USDT';
-  protected readonly wsBase = 'wss://stream.binance.com:9443'; protected readonly restBase = 'https://api.binance.com';
+  protected readonly wsBase = BINANCE_SPOT_MARKET_WS_ORIGIN; protected readonly restBase = BINANCE_SPOT_MARKET_REST;
   protected override readonly snapshotLimit = 5000;
 }

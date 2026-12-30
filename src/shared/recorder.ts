@@ -241,6 +241,24 @@ export interface RecorderOptions {
 export class DepthRecorder {
   readonly columns = new Map<string, Column[]>();
   readonly steps: Map<string, number>;
+  /**
+   * Map minutes of the recorded history that came in after recording started. A minute already held with at least as many samples stays.
+   * Returns the columns taken, on the step this recorder keeps for the book.
+   */
+  adopt(inst: string, step: number, incoming: readonly Column[]): Column[] {
+    const kept = this.steps.get(inst);
+    if (kept !== undefined && kept !== step) return [];
+    if (kept === undefined) this.steps.set(inst, step);
+    const list = this.#list(inst), taken: Column[] = [];
+    for (const column of incoming) {
+      const at = list.findIndex(c => c.t === column.t);
+      if (at >= 0 && list[at]!.n >= column.n) continue;
+      if (at >= 0) list[at] = column; else { list.push(column); list.sort((a, b) => a.t - b.t); }
+      this.#persist(inst, column, step);
+      taken.push(column);
+    }
+    return taken;
+  }
   readonly #pending = new Map<string, Pending>();
   /** Columns the store did not take, oldest first; they are offered again with the next one. */
   #unsaved: { id: string; column: Column; step: number }[] = [];

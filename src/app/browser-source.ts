@@ -22,7 +22,7 @@ import type { CandleRow, OiBar } from './store.ts';
 import { t } from './i18n.ts';
 import { BTC, EARLIER_BROWSER_VENUES, type Coin } from '../shared/coins.ts';
 import { recorderLockName, recordingsName } from './coin.ts';
-import { historyUrl } from './history-url.ts';
+import { historyAddress, historyUrl } from './history-url.ts';
 import { DAY_HOURS } from './history-window.ts';
 import { ArchiveColumns, depthSinceOf, type ArchiveChange } from './archive/archive-source.ts';
 
@@ -152,6 +152,7 @@ export class BrowserSource implements DataSource, VenueControl {
         case 'ready': this.#started = true; ready(); break;
         case 'recordings': this.persisted = message.persisted; this.#openedAt = Date.now(); break;
         case 'history': this.#historyIn = true; this.#hourBooks = message.hourBooks ?? true; this.#archive?.setInfo(message.tiles ?? null); this.#handlers?.onHistory?.(message.columnsEarly === true); break;
+        case 'late': if (message.tiles) this.#archive?.setInfo(message.tiles); if (message.hourBooks !== undefined) this.#hourBooks = message.hourBooks; this.#handlers?.onHistory?.(true); break;
         case 'failed': this.#fail(new Error(message.error)); break;
         case 'levels': this.#levels = message.frame; this.#handlers?.onLevels(message.frame); break;
         case 'tick': {
@@ -186,7 +187,7 @@ export class BrowserSource implements DataSource, VenueControl {
       // outstanding is failed either way (it may never be answered), and only the first case closes the door.
       if (this.#started) this.#rejectCalls(error); else this.#fail(error);
     };
-    this.#post({ type: 'init', selected: savedSelection(), known: savedKnown(), persist, coin, tier, database: recordingsName(coin.coin), lock: recorderLockName(coin.coin), history: historyUrl(coin.coin) || (relay ? `${relay}/ali-history/v1/${coin.coin.toLowerCase()}` : ''), historyHours, relay });
+    this.#post({ type: 'init', selected: savedSelection(), known: savedKnown(), persist, coin, tier, database: recordingsName(coin.coin), lock: recorderLockName(coin.coin), history: historyAddress(coin.coin, relay), historyHours, relay });
     // Recordings still queued are written as the page goes away.
     addEventListener('pagehide', () => this.#post({ type: 'flush' }));
     // The worker has no document: it is told whether the page is shown, so a hidden tab reads no far books (about 220 KB per OKX book every 15 s).

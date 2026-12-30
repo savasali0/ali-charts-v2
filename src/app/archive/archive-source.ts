@@ -206,7 +206,8 @@ export class ArchiveColumns {
   #want(url: string): void {
     const failed = this.#failed.get(url);
     if (this.#flying.has(url) || this.#queue.includes(url) || (failed && this.now() < failed.retryAt)) return;
-    this.#queue.push(url);
+    // The windows the map is showing go first; older packs wait behind them.
+    if (this.#needed(url)) this.#queue.unshift(url); else this.#queue.push(url);
     this.#pump();
   }
 

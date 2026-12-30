@@ -1,4 +1,5 @@
 import { aggregateCandles, aggregateOi, withLiveOi, type Candle, type CandleRow, type OiBar, type OiRow } from './series.ts';
+import { binanceFuturesMirror, binanceFuturesRest, locationBlocked, locationBlockedError, noteFuturesRestBlocked } from './venue-reach.ts';
 import { BTC, type CoinVenue, type Listing } from './coins.ts';
 import { hyperliquidOneSide } from './oi-sides.ts';
 
@@ -33,7 +34,25 @@ function socketRequest(url: string, body: string, timeoutMs: number): Promise<un
 export const webGet: Fetcher = async (url, init) => {
   if (url.startsWith('wss://')) return socketRequest(url, init?.body ?? '', 15_000);
   const timeout = AbortSignal.timeout(15_000);
-  const response = await fetch(url, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout });
+  const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
+  const asked = binanceFuturesRest(url);
+  let response: Response;
+  try { response = await fetch(asked, { ...init, signal }); }
+  catch (error) {
+    const mirror = binanceFuturesMirror(url);
+    if (!mirror || asked !== url) throw error;
+    // A 451 without CORS headers fails the fetch. Retry the site host, and remember it only when that host answers:
+    // an ordinary network error must not send every later request to the mirror.
+    try { response = await fetch(mirror, { ...init, signal }); }
+    catch { throw error; }
+    if (response.ok) noteFuturesRestBlocked();
+  }
+  // `fapi.binance.com` answers 451 from some regions; the same public path on `www.binance.com` still serves it.
+  if (!response.ok) {
+    const mirror = binanceFuturesMirror(url), body = (await response.text().catch(() => '')).slice(0, 500);
+    if (mirror && asked === url && locationBlocked(response.status, body)) { noteFuturesRestBlocked(); response = await fetch(mirror, { ...init, signal }); }
+    else throw Object.assign(new Error(`HTTP ${response.status}`), { status: response.status, body });
+  }
   // The status and the start of the answer go with the error: a venue may say why in it (Gate answers a contract it does not list with a
   // 400 that says `CONTRACT_NOT_FOUND`).
   if (!response.ok) throw Object.assign(new Error(`HTTP ${response.status}`), { status: response.status, body: (await response.text().catch(() => '')).slice(0, 500) });
@@ -106,7 +125,7 @@ const BINANCE = { 60_000: '1m', 300_000: '5m', 900_000: '15m', 1_800_000: '30m',
 
 const SPECS: Readonly<Record<string, CandleSpec>> = {
   binance: { intervals: BINANCE, limit: 1500, page: async (i, _ms, end, get, symbol, limit = 1500) => binanceRows(await get(`https://fapi.binance.com/fapi/v1/klines?symbol=${symbol}&interval=${i}&endTime=${end}&limit=${limit}`)) },
-  binancespot: { intervals: BINANCE, limit: 1000, page: async (i, _ms, end, get, symbol, limit = 1000) => binanceRows(await get(`https://api.binance.com/api/v3/klines?symbol=${symbol}&interval=${i}&endTime=${end}&limit=${limit}`)) },
+  binancespot: { intervals: BINANCE, limit: 1000, page: async (i, _ms, end, get, symbol, limit = 1000) => binanceRows(await get(`https://data-api.binance.vision/api/v3/klines?symbol=${symbol}&interval=${i}&endTime=${end}&limit=${limit}`)) },
   bybit: {
     intervals: { 60_000: '1', 300_000: '5', 900_000: '15', 1_800_000: '30', 3_600_000: '60', 14_400_000: '240', 86_400_000: 'D' }, limit: 1000,
     page: async (i, _ms, end, get, symbol, limit = 1000) => bybitRows('linear', i, end, get, symbol, limit),
@@ -293,8 +312,17 @@ export async function fetchOiHistory(instrumentId: string, tfMs: number, from: n
   };
   if (venue === 'binance') {
     const period = nativeInterval({ intervals: BINANCE_OI_PERIODS }, Math.max(tfMs, 300_000)) ?? 300_000;
-    for (const r of rowsOf(await get(`https://fapi.binance.com/futures/data/openInterestHist?symbol=${market.symbol}&period=${BINANCE_OI_PERIODS[period]}&limit=500&endTime=${to}`), true, []))
-      take(num(at(r, 'timestamp')), num(at(r, 'sumOpenInterest')));
+    try {
+      for (const r of rowsOf(await get(`https://fapi.binance.com/futures/data/openInterestHist?symbol=${market.symbol}&period=${BINANCE_OI_PERIODS[period]}&limit=500&endTime=${to}`), true, []))
+        take(num(at(r, 'timestamp')), num(at(r, 'sumOpenInterest')));
+    } catch (error) {
+      // A rate limit or a bad answer still fails, so the sampler tries again. Vision files are only for a location block.
+      if (!locationBlockedError(error)) throw error;
+      const { fetchVisionOi } = await import('./binance-vision.ts');
+      const rows = await fetchVisionOi(market.symbol, from, to);
+      if (!rows.length) throw error;
+      for (const row of rows) take(row.t, row.base);
+    }
   } else if (venue === 'bybit' && !market.inverse) {
     // (An inverse perpetual's history is in USD with no price to put it in coins at: its part starts when sampling does, as Deribit's.)
     const period = nativeInterval({ intervals: BYBIT_OI_PERIODS }, Math.max(tfMs, 300_000)) ?? 300_000;

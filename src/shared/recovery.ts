@@ -15,6 +15,7 @@
  * limits (`bucket`: OKX's swap and spot share one endpoint and one limit) paced well inside what it publishes. A gap the budget did not reach stays a gap, visibly.
  */
 import type { CoinVenue, Listing } from './coins.ts';
+import { binanceFuturesMirror, locationBlocked } from './venue-reach.ts';
 import { complement, type CoverGap, type SeamTrade } from './coverage.ts';
 import { OrderBuilder, type MarketOrder } from './orders.ts';
 
@@ -78,7 +79,7 @@ export function historySource(venue: string, listing: Pick<Listing, 'symbol' | '
   const sym = encodeURIComponent(listing.symbol), unit = listing.unit || 1;
   switch (venue) {
     case 'binance': case 'binancespot': {
-      const base = venue === 'binance' ? `https://fapi.binance.com/fapi/v1/aggTrades?symbol=${sym}&limit=1000` : `https://api.binance.com/api/v3/aggTrades?symbol=${sym}&limit=1000`;
+      const base = venue === 'binance' ? `https://fapi.binance.com/fapi/v1/aggTrades?symbol=${sym}&limit=1000` : `https://data-api.binance.vision/api/v3/aggTrades?symbol=${sym}&limit=1000`;
       return {
         venue, bucket: venue === 'binance' ? 'binance-fapi' : 'binance-api', mode: 'forward', ordered: true, pageRows: 1000,
         // USD-M: weight 20 of 2,400 a minute; spot: 4 of 6,000.
@@ -174,7 +175,12 @@ const REQUEST_MS = 10_000;
 /** A venue's answer: its status and parsed body (null when it was not JSON). Rejects when the request did not complete. */
 export type HistoryFetch = (request: PageRequest, signal: AbortSignal) => Promise<{ ok: boolean; status: number; body: unknown }>;
 export const webHistoryFetch: HistoryFetch = async (request, signal) => {
-  const response = await fetch(request.url, { ...request.init, signal, cache: 'no-store' });
+  let response = await fetch(request.url, { ...request.init, signal, cache: 'no-store' });
+  if (!response.ok) {
+    const mirror = binanceFuturesMirror(request.url), text = await response.text().catch(() => '');
+    if (mirror && locationBlocked(response.status, text)) response = await fetch(mirror, { ...request.init, signal, cache: 'no-store' });
+    else { try { return { ok: false, status: response.status, body: JSON.parse(text) }; } catch { return { ok: false, status: response.status, body: null }; } }
+  }
   return { ok: response.ok, status: response.status, body: await response.json().catch(() => null) };
 };
 

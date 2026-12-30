@@ -974,7 +974,7 @@ export class Shell {
   /** What a Liquidity layer stands on, for its row in the panel. */
   #lqCoverage(l: LqLayer): string {
     const price = this.#lastClose(), coin = currentCoin().coin;
-    if (l === 'book') return 'Every venue\'s resting book';
+    if (l === 'book') return 'Live book from the first snapshot. Earlier heat is only what this browser recorded; exchanges do not publish past order books.';
     const now = lqNow(l, this.lq, this.hlw, price);
     const age = now ? Math.round((Date.now() - now.updated) / 60_000) : 0, fresh = now ? (age ? ` · ${age} min ago` : ' · live') : '';
     if (l === 'liq') {
@@ -1066,7 +1066,7 @@ export class Shell {
  * Deribit report every one.
  */
 function liqLegend(s: { count: number; largest: number; sampled: boolean; venues: string[] }): { text: string; title: string } {
-  const title = 'Flames are sized against the largest liquidation in view, on their own scale (apart from the trade bubbles). Binance publishes only the largest liquidation per symbol each second, so its flames are a sample; Hyperliquid, Bybit, OKX and Deribit report every one.';
+  const title = 'Flames are sized against the largest liquidation in view, on their own scale (apart from the trade bubbles). Binance and Bitget publish only the largest liquidation per symbol each second, so those flames are a sample. Bybit, OKX and Deribit report every one. Hyperliquid publishes no executed-liquidation feed.';
   if (!s.count) return { text: 'none in view', title };
-  return { text: `${s.count} · max $${usd(s.largest)}${s.sampled ? ' · Binance sampled' : ''}`, title };
+  return { text: `${s.count} · max $${usd(s.largest)}${s.sampled ? ' · sampled venue' : ''}`, title };
 }

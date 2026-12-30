@@ -188,11 +188,14 @@ test('the whole import against a stand-in service: the hours it lacks, then a fi
   assert.equal(done.hours, 1);
   assert.equal(done.failed, 2, 'the two finished hours this stand-in does not have');
   assert.ok(asked.includes('latest.json') && asked.includes(`${HOUR}.bin`));
-  // A service that never answers: the import gives up at its budget and says so.
+  // A service that never answers: the page opens at the budget, and the import keeps trying behind it.
   const slow = (_url: string, init: { signal: AbortSignal }) => new Promise<never>((_, reject) => init.signal.addEventListener('abort', () => reject(new Error('aborted'))));
-  const late = await importHistory({ url: 'https://h.test/v1/btc', held: heldOf([]), add: () => 0, since: HOUR - HOUR_MS, now: HOUR, budgetMs: 50, fetcher: slow });
+  const late = await importHistory({ url: 'https://h.test/v1/btc', held: heldOf([]), add: () => 0, since: HOUR - HOUR_MS, now: HOUR, budgetMs: 50, latestMs: 400, fetcher: slow });
   assert.equal(late.columns, 0);
   assert.ok(late.error);
+  assert.ok(late.rest, 'the hours that missed the budget are still being read');
+  const finished = await late.rest;
+  assert.ok(finished?.error);
 });
 
 test('the address: the service on hiverust, a local stand-in or off from the page address, and only for coins the service records', () => {

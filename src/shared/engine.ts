@@ -19,6 +19,7 @@ import type { BookConnector, OiEvent, TradeEvent } from './connector.ts';
 import { packLt, type ColumnSet, type ColumnsFrame } from './columns.ts';
 import { MAX_COVERAGE_INSTRUMENTS, MAX_COVERAGE_SPAN_MS, TradeCoverage, coverageWindow, coveredMs, depthAnswer, recordedMinutes, tradeAnswer, type CoverageAnswer, type CoverageMetric, type CoverageStore } from './coverage.ts';
 import { RECOVERY_BUDGET, historySource, planRecovery, rebuildOrders, runRecovery, trimUnknown, webHistoryFetch, type HistoryFetch, type HistorySource, type HistoryTrade, type RecoveryBudget, type RecoveryResult } from './recovery.ts';
+import { binanceFuturesMirror, locationBlocked } from './venue-reach.ts';
 
 /**
  * The whole data plane without a server: it runs the exchange connectors for the selected venues, values their books, records minute
@@ -160,7 +161,14 @@ interface Run {
 }
 
 const defaultPing = async (url: string, init?: { method: string; headers: Record<string, string>; body: string }): Promise<boolean> => {
-  try { return (await fetch(url, { ...init, signal: AbortSignal.timeout(6_000), cache: 'no-store' })).ok; } catch { return false; }
+  try {
+    const signal = AbortSignal.timeout(6_000);
+    const response = await fetch(url, { ...init, signal, cache: 'no-store' });
+    if (response.ok) return true;
+    const mirror = binanceFuturesMirror(url);
+    if (!mirror || !locationBlocked(response.status, await response.text().catch(() => ''))) return false;
+    return (await fetch(mirror, { ...init, signal, cache: 'no-store' })).ok;
+  } catch { return false; }
 };
 
 /** Columns as the page reads them: three flat arrays per instrument, concatenated across its columns. */
@@ -234,6 +242,11 @@ export class Engine {
   onStatus: (venues: VenueStatus[]) => void = () => {};
   /** A gap of `id` was filled from the venue's history over [from, to): what was asked about it may have changed. */
   onRecovered: (id: string, from: number, to: number) => void = () => {};
+  /** The page slept or heard nothing for `MISSED_MS`. Return true when the stretch will be read from the recorded history. */
+  onMissed: ((from: number, to: number) => boolean) | null = null;
+  #heardAt = 0; #lookedAt = 0;
+  /** Stretches the recorded history is being read over: trades in them that this page did not hear itself are left for that reading. */
+  #refills: { from: number; to: number }[] = [];
   readonly #historyFetch: HistoryFetch;
   readonly #recoveryBudget: RecoveryBudget;
   /** The end of the newest footprint minute each instrument had when the engine started (read from storage). */
@@ -485,8 +498,56 @@ export class Engine {
     this.#runs.clear(); this.flush();
   }
 
+  /** Nothing heard, or no pass, for this long is a sleep: the stretch is read back from the recorded history. */
+  static readonly MISSED_MS = 150_000;
+
+  #lastHeard(): number { let at = 0; for (const run of this.#runs.values()) for (const c of [run.book, ...run.trades]) if (c.lastUpdate > at) at = c.lastUpdate; return at; }
+
+  /** Notice a sleep. Called before every pass and when the page is shown again. */
+  beat(now = this.#now(), heard = this.#lastHeard()): void {
+    const from = this.#heardAt, missed = from > 0 && (heard - from > Engine.MISSED_MS || now - this.#lookedAt > Engine.MISSED_MS);
+    this.#lookedAt = now;
+    this.#heardAt = Math.max(from, missed ? now : heard);
+    if (!missed || !this.onMissed?.(from, now)) return;
+    this.#refills.push({ from, to: Infinity });
+  }
+  /** The recorded history has been read up to `before`. */
+  refilledTo(before: number): void { for (const r of this.#refills) if (r.to === Infinity) r.to = Math.max(r.from, before); }
+  /** History could not replace a missed stretch: live trades in it are kept again. */
+  releaseMissed(): void { this.#refills = this.#refills.filter(r => r.to !== Infinity); }
+  #theirs(id: string, t: number): boolean { return this.#refills.some(r => t >= r.from && t < r.to) && !this.tradeCoverage.listened(id, t); }
+  get listening(): string[] { return [...this.#runs.values()].map(run => run.book.instrumentId).filter(id => this.tradeCoverage.isOpen(id)); }
+  get listeningSince(): number | null {
+    let since: number | null = null;
+    for (const run of this.#runs.values()) { const from = this.tradeCoverage.openFrom(run.book.instrumentId); if (from !== null && from > (since ?? 0)) since = from; }
+    return since;
+  }
+  heldFrom(since: number): { columns: { instrumentId: string; step: number; column: Column }[]; coverage: { inst: string; metric: 'trades'; from: number; to: number }[] } {
+    const columns = [...this.recorder.columns].flatMap(([instrumentId, list]) => { const step = this.recorder.steps.get(instrumentId); return step === undefined ? [] : list.filter(column => column.t >= since).map(column => ({ instrumentId, step, column })); });
+    const coverage = [...this.#runs.values()].flatMap(run => this.tradeCoverage.spans(run.book.instrumentId, since).map(span => ({ inst: run.book.instrumentId, metric: 'trades' as const, from: span.from, to: span.to })));
+    return { columns, coverage };
+  }
+  lateColumns(incoming: readonly { inst: string; step: number; column: Column }[]): { inst: string; step: number; column: Column }[] {
+    const books = new Map<string, { inst: string; step: number; columns: Column[] }>();
+    for (const row of incoming) {
+      const key = `${row.inst}|${row.step}`; let book = books.get(key);
+      if (!book) { book = { inst: row.inst, step: row.step, columns: [] }; books.set(key, book); }
+      book.columns.push(row.column);
+    }
+    return [...books.values()].flatMap(({ inst, step, columns }) => this.recorder.adopt(inst, step, columns).map(column => ({ inst, step: this.recorder.steps.get(inst) ?? step, column })));
+  }
+  lateRows(rows: { footprint: import('./footprint.ts').FootprintMinuteRow[]; prints: Print[]; flow: import('./flow.ts').FlowMinuteRow[]; liquidations: Liquidation[]; coverage: import('./coverage.ts').CoverageRow[]; absorption: AbsorptionGroup[]; absorptionMinutes: AbsorptionMinute[] }): void {
+    this.footprints.adopt(rows.footprint);
+    this.printStream.ingest(rows.prints.map(p => ({ instrumentId: p.id, tradeId: `${p.t}|${p.price}|${p.usd}`, side: p.side, price: p.price, notionalUsd: p.usd, sourceTimestamp: p.t, lo: p.lo, hi: p.hi, fills: p.n })), false);
+    this.flows.adopt(rows.flow);
+    this.liquidationStream.adopt(rows.liquidations);
+    this.absorption.rememberHistory(rows.absorption, rows.absorptionMinutes);
+    this.tradeCoverage.adopt(rows.coverage);
+  }
+
   /** One pass: value the books, record, and tell the page what changed. */
   step(now = this.#now()): void {
+    this.beat(now);
     const books = this.#value(now), note: Extract<Note, { k: 'pass' }> | null = this.#keeping ? { k: 'pass', at: now, passes: [], books: null } : null;
     // The trades of each instrument are covered while every feed carrying them is live (a failed one up to its last message).
     for (const run of this.#runs.values()) {
@@ -565,6 +626,8 @@ export class Engine {
       this.#note({ k: 'trade', at: now, trade: { ...trade } });
       if (trade.t < this.#startedAt - RESENT_MS) return;
     }
+    // A stretch the page slept through is the recorded history's to bring: counting the socket's replay here would double it.
+    if (this.#theirs(trade.instrumentId, trade.t)) return;
     if (!this.#take(trade, this.orders, now)) return;
     this.#last.set(trade.instrumentId, { price: trade.price, at: now, t: trade.t });
     const start = Math.floor(trade.t / COLUMN_MS) * COLUMN_MS, candle = this.#candles.get(trade.instrumentId);
@@ -740,6 +803,19 @@ export class Engine {
       if (result.covered) found.get(result.job.id)!.recoveredMs += result.covered[1] - result.covered[0];
     } });
     for (const bucket of run.failed) this.#venueRest.set(bucket, this.#now() + VENUE_REST_MS);
+    // Futures REST refused: completed UTC days are still on data.binance.vision.
+    if (run.failed.includes('binance-fapi')) {
+      const { fetchVisionAggTrades } = await import('./binance-vision.ts');
+      for (const job of jobs) {
+        if (job.source.venue !== 'binance') continue;
+        const listing = this.#listing(job.id); if (!listing) continue;
+        try {
+          const rows = await fetchVisionAggTrades(listing.symbol, job.from, job.to, listing.unit || 1);
+          rows.sort((a, b) => a.t - b.t);
+          if (rows.length) this.#applyRecovered({ job, rows, covered: [rows[0]!.t, rows[rows.length - 1]!.t + 1], complete: true, pages: 1 });
+        } catch { /* the live stream still fills from now */ }
+      }
+    }
     return { pages: run.pages, rows: run.rows, ms: run.ms, stoppedBy: run.stoppedBy, failed: run.failed,
       instruments: ids.map(id => ({ id, recoverable: instruments.some(i => i.id === id), ...(found.get(id) ?? { gaps: 0, gapMs: 0, recoveredMs: 0 }) })) };
   }
@@ -759,6 +835,15 @@ export class Engine {
     const orders = rebuildOrders(id, taken);
     this.footprints.countOrders(orders);
     this.printStream.ingest(orders.map(orderRow), false);
+    // Absorption is judged on the fills in time order. Live fills already moved this instrument's clock, so the recovered stretch is judged
+    // on its own and its finished minutes are kept beside the live ones.
+    if (taken.length) {
+      const side = new AbsorptionRecorder(null, this.#now, { floorUsd: GROUP_FLOOR_USD * this.#scale, memoryMs: this.#retentionMs });
+      for (const fill of taken) side.add(id, fill.t, fill.price, fill.notionalUsd, fill.side);
+      side.step(true);
+      const found = side.takeFresh();
+      this.absorption.rememberHistory(found.groups, found.minutes);
+    }
     if (result.covered) {
       const first = result.rows[0], last = result.rows[result.rows.length - 1];
       this.tradeCoverage.recovered(id, result.covered[0], result.covered[1], first ? { id: first.tradeId, t: first.t } : undefined, last ? { id: last.tradeId, t: last.t } : undefined);

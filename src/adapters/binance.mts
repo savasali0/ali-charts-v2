@@ -2,10 +2,12 @@ import type { OpenInterestSample } from '../domain/contracts.ts';
 import { recordValue, arrayValue, type AdapterOptions, type AdapterTransport, type NormalizedAdapterCandle, type WireRecord } from './common.mts';
 import { AdapterTransportError, epochMs, finiteNumber, intervalMilliseconds, requireSymbol, sideLevels, validateCandle } from './common.mts';
 
-/** Binance public market-data hosts. Adapters only build descriptors; they do not fetch. */
-export const BINANCE_SPOT_REST_URL = 'https://api.binance.com';
+/** Binance public market-data hosts. Adapters only build descriptors; they do not fetch.
+ * Spot uses the market-data hosts. `api.binance.com` and `stream.binance.com` answer HTTP 451 or refuse the
+ * socket from a restricted region; these serve the same public routes (developers.binance.com, market-data-only). */
+export const BINANCE_SPOT_REST_URL = 'https://data-api.binance.vision';
 export const BINANCE_FUTURES_REST_URL = 'https://fapi.binance.com';
-export const BINANCE_SPOT_WS_URL = 'wss://stream.binance.com:9443/ws';
+export const BINANCE_SPOT_WS_URL = 'wss://data-stream.binance.vision/ws';
 export const BINANCE_FUTURES_WS_URL = 'wss://fstream.binance.com/public/ws';
 export const BINANCE_FUTURES_MARKET_WS_URL = 'wss://fstream.binance.com/market/ws';
 export const BINANCE_COIN_FUTURES_REST_URL = 'https://dapi.binance.com';
@@ -79,9 +81,9 @@ export function buildBinanceRequest(kind: string, { symbol, marketType = 'perpet
   return { url:`${baseUrl ?? marketBase(type, selectedFamily)}${endpointPath(type,kind,selectedFamily)}?${query}`, method:'GET', headers:{accept:'application/json'}, ...(kind === 'exchangeInfo' ? { responseClass: 'catalog' } : {}) };
 }
 export function buildBinanceSubscription(kind: string, { symbol, marketType = 'perpetual', family = 'usdm', interval = '1h' }: AdapterOptions = {}) {
-  const type = marketType === 'spot' ? 'spot' : 'perpetual', selectedFamily = binanceFamily(family, type); const lower = requireSymbol(symbol).toLowerCase(); const stream = kind === 'depth' ? `${lower}@depth@100ms` : kind === 'kline' ? `${lower}@kline_${interval}` : kind === 'markPrice' ? (type === 'spot' ? `${lower}@trade` : `${lower}@markPrice@1s`) : kind === 'aggTrade' ? `${lower}@aggTrade` : null;
+  const type = marketType === 'spot' ? 'spot' : 'perpetual', selectedFamily = binanceFamily(family, type); const lower = requireSymbol(symbol).toLowerCase(); const stream = kind === 'depth' ? `${lower}@depth@100ms` : kind === 'depth20' ? `${lower}@depth20@100ms` : kind === 'kline' ? `${lower}@kline_${interval}` : kind === 'markPrice' ? (type === 'spot' ? `${lower}@trade` : `${lower}@markPrice@1s`) : kind === 'aggTrade' ? `${lower}@aggTrade` : null;
   if (!stream) throw new RangeError(`Unsupported Binance subscription: ${kind}`);
-  const base = type === 'spot' ? BINANCE_SPOT_WS_URL : selectedFamily === 'coinm' ? BINANCE_COIN_FUTURES_WS_URL : kind === 'depth' ? BINANCE_FUTURES_WS_URL : BINANCE_FUTURES_MARKET_WS_URL;
+  const base = type === 'spot' ? BINANCE_SPOT_WS_URL : selectedFamily === 'coinm' ? BINANCE_COIN_FUTURES_WS_URL : kind === 'depth' || kind === 'depth20' ? BINANCE_FUTURES_WS_URL : BINANCE_FUTURES_MARKET_WS_URL;
   return { url:`${base}/${stream}`, stream };
 }
 function dataOf(payload: unknown) { return recordValue(payload)?.data ?? payload; }
@@ -102,6 +104,32 @@ export function normalizeBinanceDepth(payload: unknown, { symbol, marketType = '
   if (selectedFamily === 'coinm' && String(recordValue(data).symbol ?? recordValue(data).s ?? native).toUpperCase() !== requireSymbol(native)) throw new TypeError('Binance COIN-M depth symbol mismatch');
   const sequence = binanceDepthUpdateId(recordValue(data).lastUpdateId ?? recordValue(data).u, 'snapshot update ID');
   return { kind: 'depthSnapshot' as const, instrumentId:id, sourceTimestamp, receivedAt, sequence, complete:true, coverage: 'partial' as const, bids:familyLevels(recordValue(data).bids,'bids',selectedFamily), asks:familyLevels(recordValue(data).asks,'asks',selectedFamily), marketType, ...depthUnits(native, selectedFamily, metadata) };
+}
+/**
+ * A `@depth20` frame is the current top of book (absolute sizes), not a diff. Used when the REST snapshot
+ * is geo-blocked (HTTP 451) and the diff stream cannot be bridged. `u` is kept as the snapshot sequence.
+ */
+export function normalizeBinanceTopDepth(payload: unknown, { symbol, marketType = 'perpetual', family = 'usdm', metadata, receivedAt = Date.now() }: AdapterOptions = {}) {
+  const data = dataOf(payload);
+  const bids = recordValue(data).b ?? recordValue(data).bids;
+  const asks = recordValue(data).a ?? recordValue(data).asks;
+  if (!Array.isArray(bids) || !Array.isArray(asks)) throw new TypeError('Binance top depth bids/asks missing');
+  const native = symbol ?? recordValue(data).s ?? 'BTCUSDT';
+  const selectedFamily = binanceFamily(family, marketType);
+  if (selectedFamily === 'coinm' && String(recordValue(data).s ?? '').toUpperCase() !== requireSymbol(symbol ?? recordValue(data).s)) throw new TypeError('Binance COIN-M top depth symbol mismatch');
+  return {
+    kind: 'depthSnapshot' as const,
+    instrumentId: binanceInstrumentId(native, marketType, selectedFamily),
+    sourceTimestamp: epochMs(recordValue(data).E ?? recordValue(data).T, receivedAt),
+    receivedAt,
+    sequence: binanceDepthUpdateId(recordValue(data).u ?? recordValue(data).lastUpdateId, 'top book update ID'),
+    complete: true,
+    coverage: 'partial' as const,
+    bids: familyLevels(bids, 'bids', selectedFamily),
+    asks: familyLevels(asks, 'asks', selectedFamily),
+    marketType,
+    ...depthUnits(native, selectedFamily, metadata),
+  };
 }
 export function normalizeBinanceDepthDelta(payload: unknown, { symbol, marketType = 'perpetual', family = 'usdm', metadata, receivedAt = Date.now() }: AdapterOptions = {}) {
   const data = dataOf(payload); if (family === 'coinm' && String(recordValue(data).s ?? '').toUpperCase() !== requireSymbol(symbol ?? recordValue(data).s)) throw new TypeError('Binance COIN-M depth delta symbol mismatch'); if (!Array.isArray(recordValue(data).b) || !Array.isArray(recordValue(data).a)) throw new TypeError('Binance depth delta b/a missing');

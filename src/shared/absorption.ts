@@ -494,6 +494,30 @@ export class AbsorptionRecorder {
     this.#freshGroups.push(group);
   }
 
+  /**
+   * Groups and minutes found in trades read back from a venue, for minutes that have already ended. A minute the live recorder has settled
+   * is left as it is. The current minute stays with the live fills.
+   */
+  rememberHistory(groups: readonly AbsorptionGroup[], minutes: readonly AbsorptionMinute[]): void {
+    const open = Math.floor(this.now() / MINUTE) * MINUTE;
+    const taken = new Set<string>();
+    for (const m of minutes) {
+      if (m.t + MINUTE > open) continue;
+      const s = this.#state(m.id);
+      if (m.t < s.settledUntil) continue;
+      if (!this.#archive.addMinute(m)) continue;
+      taken.add(`${m.id}|${m.t}`);
+      this.#freshMinutes.push(m); this.#unsavedMinutes.push(m);
+      s.settledUntil = Math.max(s.settledUntil, m.t + MINUTE);
+    }
+    for (const g of groups) {
+      const minute = Math.floor(g.t0 / MINUTE) * MINUTE;
+      if (!taken.has(`${g.id}|${minute}`)) continue;
+      this.#archive.addGroup(g);
+      this.#freshGroups.push(g); this.#unsavedGroups.push(g);
+    }
+  }
+
   /** Fills of `id` left out as history arriving late (see the module comment). */
   lateFills(id: string): number { return this.#instruments.get(id)?.late ?? 0; }
 

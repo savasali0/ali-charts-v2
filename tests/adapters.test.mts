@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   AdapterTransportError, BinanceConnector, HyperliquidConnector,
   buildBinanceRequest, buildBinanceSubscription, binanceInstrumentId, normalizeBinanceDepth,
-  normalizeBinanceDepthDelta, normalizeBinanceKline, normalizeBinanceOpenInterest, normalizeBinanceOpenInterestHistory,
+  normalizeBinanceDepthDelta, normalizeBinanceTopDepth, normalizeBinanceKline, normalizeBinanceOpenInterest, normalizeBinanceOpenInterestHistory,
   buildHyperliquidInfoRequest, buildHyperliquidSubscription, normalizeHyperliquidAssetContext,
   hyperliquidBucketBounds, normalizeHyperliquidBook, normalizeHyperliquidCandle, normalizeHyperliquidMetadata,
   hyperliquidCoin, normalizeHyperliquidTrade, normalizeHyperliquidTrades,
@@ -174,8 +174,18 @@ test('Binance request descriptors use correct public host and paths', () => {
   assert.equal(buildBinanceSubscription('aggTrade',{symbol:'BTCUSDT'}).url,'wss://fstream.binance.com/market/ws/btcusdt@aggTrade');
   assert.equal(buildBinanceSubscription('kline',{symbol:'BTCUSDT',interval:'1m'}).url,'wss://fstream.binance.com/market/ws/btcusdt@kline_1m');
   assert.equal(buildBinanceSubscription('markPrice',{symbol:'BTCUSDT'}).url,'wss://fstream.binance.com/market/ws/btcusdt@markPrice@1s');
-  assert.equal(buildBinanceSubscription('depth',{symbol:'BTCUSDT',marketType:'spot'}).url,'wss://stream.binance.com:9443/ws/btcusdt@depth@100ms');
+  assert.equal(buildBinanceSubscription('depth',{symbol:'BTCUSDT',marketType:'spot'}).url,'wss://data-stream.binance.vision/ws/btcusdt@depth@100ms');
+  assert.match(buildBinanceRequest('depth',{symbol:'BTCUSDT',marketType:'spot',limit:100}).url,/^https:\/\/data-api\.binance\.vision\/api\/v3\/depth\?/);
   assert.equal(buildBinanceSubscription('markPrice',{symbol:'BTCUSDT',marketType:'spot'}).stream,'btcusdt@trade');
+});
+
+test('Binance top-20 depth is an absolute snapshot, not a diff', () => {
+  const top = normalizeBinanceTopDepth({ e: 'depthUpdate', E: 1700000000000, s: 'BTCUSDT', U: 10, u: 12, pu: 9, b: [['100', '2']], a: [['101', '1']] }, { symbol: 'BTCUSDT', receivedAt: 1700000000100 });
+  assert.equal(top.kind, 'depthSnapshot');
+  assert.equal(top.coverage, 'partial');
+  assert.equal(top.sequence, 12);
+  assert.deepEqual(top.bids, [{ price: 100, amount: 2 }]);
+  assert.deepEqual(top.asks, [{ price: 101, amount: 1 }]);
 });
 
 test('Binance depth snapshot and delta normalize sequence and timestamp', () => {

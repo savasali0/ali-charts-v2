@@ -36,7 +36,7 @@ const SEEN_MAX = 20_000;
 const PRICE_FRESH_MS = 60_000;
 
 /** The venues that publish liquidations, and how completely (the rest publish none). */
-export const LIQUIDATION_COVERAGE: Readonly<Record<string, 'all' | 'throttled'>> = { binance: 'throttled', bybit: 'all', okx: 'all', deribit: 'all' };
+export const LIQUIDATION_COVERAGE: Readonly<Record<string, 'all' | 'throttled'>> = { binance: 'throttled', bybit: 'all', okx: 'all', deribit: 'all', bitget: 'throttled' };
 
 export const toWire = (l: Liquidation): WireLiquidation => [l.t, l.id, l.side, l.price, l.usd, l.reported, l.kind];
 
@@ -108,6 +108,23 @@ export class LiquidationStream {
     for (const row of added) { this.#recent.push(row); this.#fresh.push(row); }
     const before = this.#recent[this.#recent.length - added.length - 1];
     if (added.length && before && before.t > added[0]!.t) this.#recent.sort((a, b) => a.t - b.t);
+    if (this.#recent.length > MEMORY_MAX) this.#recent.splice(0, this.#recent.length - MEMORY_MAX);
+    return added;
+  }
+
+  /** Rows already placed (history arriving late): kept as stored, including a bankruptcy row's draw price. */
+  adopt(rows: readonly Liquidation[]): Liquidation[] {
+    const added: Liquidation[] = [];
+    for (const row of rows) {
+      if (!row.id || !(row.price > 0) || !(row.usd >= this.floorUsd) || (row.side !== 'long' && row.side !== 'short')) continue;
+      const key = liquidationKey(row);
+      if (this.#seen.has(key)) continue;
+      this.#seen.add(key);
+      added.push(row); this.#unsaved.push(row);
+    }
+    added.sort((a, b) => a.t - b.t);
+    for (const row of added) { this.#recent.push(row); this.#fresh.push(row); }
+    if (added.length) this.#recent.sort((a, b) => a.t - b.t);
     if (this.#recent.length > MEMORY_MAX) this.#recent.splice(0, this.#recent.length - MEMORY_MAX);
     return added;
   }
