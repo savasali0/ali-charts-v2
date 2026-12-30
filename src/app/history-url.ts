@@ -18,22 +18,20 @@ export const RECORDED_COINS: readonly string[] = ['BTC', 'ETH', 'SOL', 'ZEC', 'H
 export const OTHER_COINS_SERVED = true;
 const RECORDED = new Set(RECORDED_COINS);
 
+/** The coins the local recorder keeps (src/server/ali/history-recorder.mts). BTC's public service is asked first, its own recording stands in. */
+export const OWN_HISTORY_COINS: readonly string[] = ['BTC', 'XAU', 'NAS100', 'EURUSD'];
+
 /**
  * The history address for a coin in use, or '' when there is none: a local service may stand in while testing (`?history=http://127.0.0.1:8791/v1`,
- * or one coin's folder there, `.../v1/btc`, which names the same service), and `?history=off` turns it off.
+ * or one coin's folder there, `.../v1/btc`, which names the same service), `?history=off` turns it off, and `?history=own` reads BTC from
+ * the local recorder alone.
  */
-/** Coins the public history service does not keep. The Mac recorder serves them at `/ali-history/v1/<coin>/`. */
-export const ALI_HISTORY_COINS: readonly string[] = ['XAU', 'NAS100', 'EURUSD'];
-
 export function historyUrl(coin: string, search: string = typeof location === 'undefined' ? '' : location.search): string {
-  if (ALI_HISTORY_COINS.includes(coin)) {
-    // Empty here: the page fills `/ali-history` only when the Mac relay is serving it. A plain file host has no such folder.
-    return '';
-  }
+  // Gold, NAS100 and EURUSD are not among them: the page reads `/ali-history` for those, and only when the relay is serving it.
   if (!RECORDED.has(coin)) return '';
   const folder = `/${coin.toLowerCase()}`;
   const asked = new URLSearchParams(search).get('history');
-  if (asked === 'off') return '';
+  if (asked === 'off' || (asked === 'own' && OWN_HISTORY_COINS.includes(coin))) return '';
   if (asked) {
     try {
       const url = new URL(asked);
@@ -44,11 +42,13 @@ export function historyUrl(coin: string, search: string = typeof location === 'u
   return HISTORY_BASE && (coin === 'BTC' || OTHER_COINS_SERVED) ? HISTORY_BASE + folder : '';
 }
 
-/** The history folder the page asks the worker to read: the public service, or the Mac relay for gold, NAS100 and EURUSD. */
-export function historyAddress(coin: string, relay: string, search: string = typeof location === 'undefined' ? '' : location.search): string {
-  const published = historyUrl(coin, search);
-  if (published) return published;
-  // The Mac relay keeps gold, NAS100 and EURUSD only. `?history=off` turns every history folder off.
-  if (!relay || !ALI_HISTORY_COINS.includes(coin) || new URLSearchParams(search).get('history') === 'off') return '';
+/** The local recorder's folder for a coin, or '' where no relay serves it, the coin is not recorded, or `?history=off`. */
+export function ownHistoryAddress(coin: string, relay: string, search: string = typeof location === 'undefined' ? '' : location.search): string {
+  if (!relay || !OWN_HISTORY_COINS.includes(coin) || new URLSearchParams(search).get('history') === 'off') return '';
   return `${relay.replace(/\/+$/, '')}/ali-history/v1/${coin.toLowerCase()}`;
+}
+
+/** The history folders the page asks the worker to read, in order: the first whose `latest.json` answers is used (`chooseHistory`). */
+export function historyAddresses(coin: string, relay: string, search: string = typeof location === 'undefined' ? '' : location.search): string[] {
+  return [historyUrl(coin, search), ownHistoryAddress(coin, relay, search)].filter(url => url !== '');
 }

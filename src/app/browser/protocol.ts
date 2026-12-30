@@ -44,10 +44,10 @@ export interface RpcResult {
 export type FeedsIn =
   /**
    * Start the engine on this coin with these venues (null: the recommended set); `persist` keeps recordings in this browser (IndexedDB),
-   * in `database`, with `lock` held by the one tab that writes them; `history` is where the recorded history is read, `historyHours` how
+   * in `database`, with `lock` held by the one tab that writes them; `history` is where the recorded history is read (the first that answers), `historyHours` how
    * many of its latest hours (app/history-window.ts); `relay`, the origin whose `/ali-relay` carries every exchange request (ali/relay.ts).
    */
-  | { type: 'init'; selected: string[] | null; known: string[] | null; persist: boolean; coin: Coin; tier: number; database: string; lock: string; history: string; historyHours: number; relay?: string }
+  | { type: 'init'; selected: string[] | null; known: string[] | null; persist: boolean; coin: Coin; tier: number; database: string; lock: string; history: string[]; historyHours: number; relay?: string }
   | { type: 'select'; selected: string[] }
   /** The page is going away: write what has not been saved. */
   | { type: 'flush' }

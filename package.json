@@ -41,6 +41,7 @@
     "parity": "npm run build:tools && node build/tools/scripts/parity.mjs",
     "i18n:template": "npm run build:tools && node build/tools/scripts/i18n-keys.mjs",
     "i18n:guide": "npm run build:tools && node build/tools/scripts/i18n-guide.mjs",
+    "history:record": "npm run build:node && node build/node/server/ali/history-recorder.mjs",
     "hl:record": "node tools/ali/hl-recorder.mjs",
     "check:assets": "node tools/ali/check-assets.mjs",
     "test:security": "node --test tests/security/*.test.mjs"

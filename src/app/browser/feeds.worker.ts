@@ -7,7 +7,7 @@ import { openRecordings, type Recordings, type StoredColumn } from './idb.ts';
 import type { FeedsIn, FeedsOut, RpcCall } from './protocol.ts';
 import { PREVIEW_MS, waitOf } from './waits.ts';
 import { frameOf } from './levels-frame.ts';
-import { heldOf, importHistory, readLatest } from './history-import.ts';
+import { chooseHistory, heldOf, importHistory, type HistorySource } from './history-import.ts';
 import { LateHours } from './late-hours.ts';
 import { Refill } from './refill.ts';
 import { importSince } from '../history-window.ts';
@@ -84,6 +84,8 @@ const previewLanded = new Promise<void>(resolve => { previewIn = resolve; });
 let columnsEarly = false;
 let lateHours: LateHours | null = null;
 let refill: Refill | null = null;
+/** The service the recorded history is read from, once it has been chosen (`chooseHistory`). */
+let historyFrom: HistorySource | null = null;
 let firstImportIn!: () => void;
 const firstImportDone = new Promise<void>(resolve => { firstImportIn = resolve; });
 
@@ -91,7 +93,7 @@ const firstImportDone = new Promise<void>(resolve => { firstImportIn = resolve; 
  * The engine starts at once, on the venues' sockets alone, so the book, the price, the trades and the flow move within a second of the
  * page opening; the recordings and the recorded history are read meanwhile and handed to it when they are in (`Engine.attach`).
  */
-async function init(selected: string[] | null, known: string[] | null, persist: boolean, coin: Coin, tier: number, database: string, lock: string, history: string, historyHours: number, relay: string): Promise<void> {
+async function init(selected: string[] | null, known: string[] | null, persist: boolean, coin: Coin, tier: number, database: string, lock: string, history: readonly string[], historyHours: number, relay: string): Promise<void> {
   if (relay) installRelay(globalThis, relay);
   const keeps = persist && typeof indexedDB !== 'undefined';
   const venues = browserVenues(coin);
@@ -108,8 +110,8 @@ async function init(selected: string[] | null, known: string[] | null, persist: 
   next.onRecovered = (id, from, to) => post({ type: 'recovered', id, from, to });
   const late = new LateHours(next, word => post(word));
   lateHours = late;
-  if (keeps && history && historyHours > 0) {
-    refill = new Refill({ engine: next, late, kept: () => recordings, url: history, hours: historyHours, retentionMs: BROWSER_RETENTION_MS, ready: firstImportDone, signal: historyAbort.signal });
+  if (keeps && history.length && historyHours > 0) {
+    refill = new Refill({ engine: next, late, kept: () => recordings, source: () => historyFrom, hours: historyHours, retentionMs: BROWSER_RETENTION_MS, ready: firstImportDone, signal: historyAbort.signal });
     next.onMissed = (from, to) => refill!.missed(from, to);
     refill.opened(Date.now());
   }
@@ -170,7 +172,7 @@ async function fillColdStart(run: Engine): Promise<void> {
  * Open the recordings and read the recorded history into them (`gridSteps`: the service's grid for books they hold nothing of; `newest`: the
  * map's newest minutes, given before the rest is read).
  */
-async function readRecordings(database: string, lock: string, history: string, historyHours: number, gridSteps: Map<string, number>, tiles: { info: TilesInfo | null; hourBooks: boolean }, newest: (columns: StoredColumn[]) => void, late: LateHours): Promise<{ rest?: Promise<void> }> {
+async function readRecordings(database: string, lock: string, history: readonly string[], historyHours: number, gridSteps: Map<string, number>, tiles: { info: TilesInfo | null; hourBooks: boolean }, newest: (columns: StoredColumn[]) => void, late: LateHours): Promise<{ rest?: Promise<void> }> {
   // A write that fails is tried again (the status bar says so meanwhile); only a newer page taking the database over ends the saving here.
   let failing = false;
   const events = {
@@ -181,7 +183,7 @@ async function readRecordings(database: string, lock: string, history: string, h
     recovered: (): void => { failing = false; console.info('recordings are being saved again'); post({ type: 'recording', recording }); },
   };
   // The service's latest.json is asked for while the recordings are read back: the import asks it first, and it is in by then.
-  const latest = history && historyHours > 0 ? readLatest(history) : null;
+  const chosen = historyHours > 0 ? chooseHistory(history).then(source => historyFrom = source) : null;
   try { recordings = await openRecordings(database, Date.now() - BROWSER_RETENTION_MS, () => recording, events, { since: Date.now() - PREVIEW_MS, take: newest }); }
   catch (error) { console.warn('recordings are not kept this session:', error); }
   post({ type: 'recordings', persisted: recordings !== null });
@@ -191,17 +193,18 @@ async function readRecordings(database: string, lock: string, history: string, h
   claimRecorder(lock);
   // The recorded history (app/history-url.ts): the minutes of the day before this visit, read into the recordings before the engine is given
   // them; a phone reads its last few hours only, from the start of the oldest one (app/history-window.ts). The recordings keep their day either way.
-  if (history && historyHours > 0) {
+  const source = await chosen;
+  if (source) {
     const kept = recordings, now = Date.now(), since = importSince(now, historyHours, BROWSER_RETENTION_MS), held = heldOf(kept.columns.load(since), kept.coverage.load(since), kept.importedHours(), kept.staleHours()), epoch = kept.writeEpoch();
     const done = await importHistory({
-      url: history, held, since, now, signal: historyAbort.signal, ...(latest ? { latest } : {}),
+      url: source.url, ...(source.behind ? { behind: source.behind } : {}), held, since, now, signal: historyAbort.signal, latest: Promise.resolve(source.latest),
       add: columns => late.on ? late.addColumns(kept, columns) : kept.importColumns(columns),
       addRows: rows => late.on ? late.addRows(kept, rows) : kept.importRows(rows),
-      landed: (hour, sealed) => { late.landed(hour); if (sealed) void kept.markImported([hour], epoch); },
+      landed: (hour, sealed) => { late.landed(hour); if (sealed && !source.standIn) void kept.markImported([hour], epoch); },
     });
     if (done.error || done.failed) console.warn('recorded history:', done.error ?? `${done.failed} hours could not be read`);
-    if (done.read?.length) void kept.markImported(done.read, epoch);
-    if (done.columns || done.rows) console.info(`recorded history: ${done.columns} map minutes and ${done.rows} other records from ${done.hours} hours`);
+    if (done.read?.length && !source.standIn) void kept.markImported(done.read, epoch);
+    if (done.columns || done.rows) console.info(`recorded history: ${done.columns} map minutes and ${done.rows} other records from ${done.hours} hours of ${source.url}`);
     // A book this page holds nothing of (and was given nothing of in time) records on the service's grid, so the next visit can show
     // the service's minutes with its own.
     for (const [inst, step] of Object.entries(done.steps ?? {})) if (!held.steps.has(inst)) gridSteps.set(inst, step);
@@ -210,7 +213,7 @@ async function readRecordings(database: string, lock: string, history: string, h
     // Whether its hours carry the coin's book minutes (book steps named): a coin kept as tiles alone (ETH, SOL) has its day from the tiles too.
     if (tiles.info) tiles.hourBooks = Object.keys(done.steps ?? {}).length > 0;
     if (done.rest) return { rest: done.rest.then(total => {
-      if (total.read.length) void kept.markImported(total.read, epoch);
+      if (total.read.length && !source.standIn) void kept.markImported(total.read, epoch);
       if (total.error || total.failed) console.warn('recorded history:', total.error ?? `${total.failed} hours could not be read`);
     }) };
   }

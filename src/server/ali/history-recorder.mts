@@ -1,5 +1,5 @@
 /**
- * Ali Charts: the Mac records the markets the shared history service does not (XAU, NAS100, EURUSD by default), with the page's own engine
+ * Ali Charts: the Mac records its own history of BTC, XAU, NAS100 and EURUSD (by default), with the page's own engine
  * (shared/engine.ts) on the same exchange feeds, and writes what it records as hlm-history hour files (the layout the page reads,
  * app/browser/history-import.ts `decodeHour`): ~/charting/history/v1/<coin>/latest.json and m1/<hour>.bin. tools/ali/server.mjs serves
  * them at /ali-history/v1/<coin>/..., and a page served by the Mac reads them when it opens, so every device (a phone too) shows the day
@@ -11,15 +11,19 @@
  * they are written into the hour files like the live ones. The book (heatmap) has no free history anywhere: it exists from when the Mac
  * started recording.
  *
- * Env: ALI_HISTORY_DIR (~/charting/history), ALI_HISTORY_COINS (XAU,NAS100,EURUSD), ALI_HISTORY_DAYS (7: older hour files are deleted),
- * ALI_BACKFILL_HOURS (24: how far back trades are read again).
+ * BTC is also kept by the public service (app/history-url.ts), which a page asks first: this recording stands in when that does not answer.
+ * It lies on the service's price grid, so a page can hold minutes of both. A day of BTC trades is millions of rows, which Binance would ban
+ * an address for reading over and over, so only its last hour is read again.
+ *
+ * Env: ALI_HISTORY_DIR (~/charting/history), ALI_HISTORY_COINS (BTC,XAU,NAS100,EURUSD), ALI_HISTORY_DAYS (7: older hour files are deleted),
+ * ALI_BACKFILL_HOURS (24: how far back trades are read again), ALI_BTC_BACKFILL_HOURS (1: the same for BTC).
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { Engine, type OiReading, type OiStore } from '../../shared/engine.ts';
-import { browserVenues } from '../../shared/venues.ts';
-import { EXTRA_COINS, instrumentIdFor, type Coin } from '../../shared/coins.ts';
+import { browserVenues, type BrowserVenue } from '../../shared/venues.ts';
+import { BTC, EXTRA_COINS, instrumentIdFor, type Coin } from '../../shared/coins.ts';
 import { SIZE_EDGES, type FootprintMinuteRow, type FootprintStore } from '../../shared/footprint.ts';
 import type { Column, ColumnStore } from '../../shared/recorder.ts';
 import type { FlowMinuteRow, FlowStore } from '../../shared/flow.ts';
@@ -32,6 +36,22 @@ import type { RecoveryReport } from '../../shared/engine.ts';
 
 export const HOUR_MS = 3_600_000;
 const MAGIC = 0x484c4d43; // 'HLMC'
+
+/** The public service's grid step for every BTC book (its latest.json, 2026-12-30): a page drops minutes on another step than those it holds. */
+export const BTC_STEP = 20;
+/** The markets a coin is recorded from: those it is listed on, without the ones a person has to add (MEXC). */
+const recordedVenues = (coin: Coin): BrowserVenue[] => browserVenues(coin).filter(v => v.listed && v.recommended);
+/** Hours from an environment variable, held to 0..`most`; the default when it is unset or not a number. */
+export function hoursFrom(value: string | undefined, fallback: number, most: number): number {
+  const hours = value === undefined || value.trim() === '' ? NaN : Number(value);
+  return Number.isFinite(hours) ? Math.min(most, Math.max(0, hours)) : fallback;
+}
+/** The grid steps a coin is recorded on: what its files are on already (a restart must not change them), and BTC's own for new books. */
+export function recordingSteps(coin: Coin, kept: Readonly<Record<string, number>>): Map<string, number> {
+  const steps = new Map(Object.entries(kept));
+  if (coin.coin === 'BTC') for (const venue of recordedVenues(coin)) { const id = instrumentIdFor(venue.id, coin); if (id && !steps.has(id)) steps.set(id, BTC_STEP); }
+  return steps;
+}
 
 /** A little-endian record writer. */
 class Rec {
@@ -201,31 +221,32 @@ export function storesFor(w: HourWriter): { columns: ColumnStore; footprint: Foo
 function main(): void {
   const root = process.env.ALI_HISTORY_DIR ?? path.join(os.homedir(), 'charting', 'history');
   const days = Math.max(1, Number(process.env.ALI_HISTORY_DAYS ?? 7));
-  const backfillHours = Math.min(7 * 24, Math.max(0, Number(process.env.ALI_BACKFILL_HOURS ?? 24)));
-  const wanted = (process.env.ALI_HISTORY_COINS ?? 'XAU,NAS100,EURUSD').split(',').map(s => s.trim().toUpperCase()).filter(Boolean);
+  const backfillHours = hoursFrom(process.env.ALI_BACKFILL_HOURS, 24, 7 * 24);
+  const btcHours = hoursFrom(process.env.ALI_BTC_BACKFILL_HOURS, 1, 24);
+  const wanted = (process.env.ALI_HISTORY_COINS ?? 'BTC,XAU,NAS100,EURUSD').split(',').map(s => s.trim().toUpperCase()).filter(Boolean);
   const log = (...a: unknown[]): void => console.log(new Date().toISOString(), ...a);
-  const runs: { coin: Coin; engine: Engine; writer: HourWriter }[] = [];
+  const runs: { coin: Coin; engine: Engine; writer: HourWriter; hours: number }[] = [];
   for (const name of wanted) {
-    const coin = EXTRA_COINS.find(c => c.coin === name);
+    const coin = [BTC, ...EXTRA_COINS].find(c => c.coin === name);
     if (!coin) { log(`${name}: not a built-in market, skipped`); continue; }
     const writer = new HourWriter(root, coin.coin, days);
-    const venues = browserVenues(coin).filter(v => v.listed);
+    const venues = recordedVenues(coin), hours = coin === BTC ? btcHours : backfillHours;
     // A day and more in memory, so the backfilled minutes are held (and written) like the live ones; a budget per action well above a
     // page's (the venues' own pacing still applies, shared/recovery.ts).
-    const engine = new Engine({ coin, tier: coin.tier, venues, retentionMs: (backfillHours + 2) * HOUR_MS, recoveryBudget: { pages: 80, rows: 80_000, ms: 90_000, inflight: 2 }, ...storesFor(writer) });
+    const engine = new Engine({ coin, tier: coin.tier, venues, retentionMs: (hours + 2) * HOUR_MS, gridSteps: recordingSteps(coin, writer.steps), recoveryBudget: { pages: 80, rows: 80_000, ms: 90_000, inflight: 2 }, ...storesFor(writer) });
     engine.onStatus = list => { const live = list.filter(v => v.state === 'live').length; log(`${coin.coin}: ${live}/${list.length} venues live${list.filter(v => v.state !== 'live').map(v => ` · ${v.id} ${v.state}`).join('')}`); };
     engine.select(venues.map(v => v.id));
     engine.start();
-    runs.push({ coin, engine, writer });
+    runs.push({ coin, engine, writer, hours });
     log(`${coin.coin}: recording ${venues.map(v => v.id).join(', ')} into ${root}/v1/${coin.coin.toLowerCase()}`);
   }
   // Backfill: once the feeds are live, the past hours newest first, action after action while one still fills something; then again every
   // ten minutes for what was missed meanwhile.
   const backfill = async (run: (typeof runs)[number]): Promise<void> => {
-    const ids = browserVenues(run.coin).filter(v => v.listed).map(v => instrumentIdFor(v.id, run.coin)).filter((id): id is string => id !== null);
+    const ids = recordedVenues(run.coin).map(v => instrumentIdFor(v.id, run.coin)).filter((id): id is string => id !== null);
     for (let round = 0; round < 200; round++) {
       const now = Date.now(), windows: { from: number; to: number }[] = [];
-      for (let h = 0; h < backfillHours; h++) windows.push({ from: now - (h + 1) * HOUR_MS, to: now - h * HOUR_MS });
+      for (let h = 0; h < run.hours; h++) windows.push({ from: now - (h + 1) * HOUR_MS, to: now - h * HOUR_MS });
       let report: RecoveryReport;
       try { report = await run.engine.recover({ ids, windows }); } catch (e) { log(`${run.coin.coin}: backfill failed`, e); return; }
       const filled = report.instruments.reduce((a, i) => a + i.recoveredMs, 0), gaps = report.instruments.reduce((a, i) => a + (i.recoverable ? i.gapMs : 0), 0);
@@ -234,12 +255,14 @@ function main(): void {
       await new Promise(r => setTimeout(r, 2_000));
     }
   };
-  if (backfillHours > 0) for (const run of runs) {
+  for (const run of runs) if (run.hours > 0) {
     const again = (): void => { void backfill(run).finally(() => setTimeout(again, 10 * 60_000).unref()); };
     setTimeout(again, 45_000).unref();
   }
-  const flushAll = (): void => { for (const r of runs) { try { r.writer.flush(); } catch (e) { log(`${r.coin.coin}: flush failed`, e); } } };
-  setInterval(flushAll, 15_000);
+  const flush = (r: (typeof runs)[number]): void => { try { r.writer.flush(); } catch (e) { log(`${r.coin.coin}: flush failed`, e); } };
+  const flushAll = (): void => { for (const r of runs) flush(r); };
+  // A flush writes the whole open hour again: some 6 MB of BTC by its end, so BTC is written once a minute (about 5 GB a day, not 19).
+  for (const run of runs) setInterval(() => flush(run), run.coin === BTC ? 60_000 : 15_000);
   const stop = (): void => { log('stopping'); for (const r of runs) { try { r.engine.flush(); r.engine.stop(); } catch { /* going */ } } flushAll(); process.exit(0); };
   process.on('SIGTERM', stop); process.on('SIGINT', stop);
 }

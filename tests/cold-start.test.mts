@@ -9,7 +9,7 @@ import { barAbsorbed } from '../src/shared/bar-flow.ts';
 import { LiquidationStream } from '../src/shared/liquidations.ts';
 import { buildBinanceSubscription, normalizeBinanceTopDepth } from '../src/adapters/binance.mts';
 import { binanceFuturesMirror, locationBlocked, locationBlockedError } from '../src/shared/venue-reach.ts';
-import { historyAddress, historyUrl } from '../src/app/history-url.ts';
+import { historyAddresses, historyUrl } from '../src/app/history-url.ts';
 import type { LiquidationEvent } from '../src/shared/liquidations.ts';
 
 test('futures REST on fapi maps to the same path on www.binance.com', () => {
@@ -143,14 +143,16 @@ test('gold, NAS100 and EURUSD have no public history folder, and the Mac relay f
   assert.equal(historyUrl('NAS100', ''), '');
   assert.equal(historyUrl('EURUSD', ''), '');
   assert.equal(historyUrl('BTC', ''), 'https://history.hiverust.dev/v1/btc');
-  const relay = 'http://127.0.0.1:5180';
+  const relay = 'http://127.0.0.1:5180', published = 'https://history.hiverust.dev/v1/btc', own = `${relay}/ali-history/v1/btc`;
   for (const coin of ['XAU', 'NAS100', 'EURUSD']) {
-    assert.equal(historyAddress(coin, '', ''), '');
-    assert.equal(historyAddress(coin, relay, ''), `${relay}/ali-history/v1/${coin.toLowerCase()}`);
-    assert.equal(historyAddress(coin, `${relay}/`, ''), `${relay}/ali-history/v1/${coin.toLowerCase()}`);
-    assert.equal(historyAddress(coin, relay, '?history=off'), '');
+    assert.deepEqual(historyAddresses(coin, '', ''), []);
+    assert.deepEqual(historyAddresses(coin, relay, ''), [`${relay}/ali-history/v1/${coin.toLowerCase()}`]);
+    assert.deepEqual(historyAddresses(coin, `${relay}/`, ''), [`${relay}/ali-history/v1/${coin.toLowerCase()}`]);
+    assert.deepEqual(historyAddresses(coin, relay, '?history=off'), []);
   }
-  assert.equal(historyAddress('BTC', relay, ''), 'https://history.hiverust.dev/v1/btc');
-  assert.equal(historyAddress('BTC', relay, '?history=off'), '');
-  assert.equal(historyAddress('HYPE', relay, ''), 'https://history.hiverust.dev/v1/hype');
+  assert.deepEqual(historyAddresses('BTC', relay, ''), [published, own], 'the public service first, the own recording behind it');
+  assert.deepEqual(historyAddresses('BTC', '', ''), [published]);
+  assert.deepEqual(historyAddresses('BTC', relay, '?history=own'), [own]);
+  assert.deepEqual(historyAddresses('BTC', relay, '?history=off'), []);
+  assert.deepEqual(historyAddresses('HYPE', relay, ''), ['https://history.hiverust.dev/v1/hype']);
 });
