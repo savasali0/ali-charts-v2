@@ -26,7 +26,7 @@ export const ABS_POINTS = 0.15, ABS_VOLX_MAX = 2.5;
 export interface AbsorbedBar<T> { bar: T; delta: number; volX: number }
 /**
  * A window's absorption input (-1 to 1, sellers absorbed positive) and the bars behind it: volume in the window's top quarter, taker flow at
- * least 12 % one-sided, and a close that did not travel with the takers. Read by the live panel (order-flow.ts) and by the backtest behind its
+ * least 12 % one-sided (bars level with the cutoff count too; the median of an even window is the upper middle bar), and a close that did not travel with the takers. Read by the live panel (order-flow.ts) and by the backtest behind its
  * percentages (tools/ali/edge-research), so the two cannot drift apart. Changing it means measuring those percentages again.
  */
 export function windowAbsorption<T extends FlowBar>(bars: readonly T[]): { abs: number; hits: AbsorbedBar<T>[] } {

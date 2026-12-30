@@ -34,6 +34,7 @@ export const tagDetail = (t: HitTag): string =>
  * The bias of one timeframe: `leanX` is its bar-made score in multiples of the timeframe's usual lean (1× is what reads ±5 %, 2× ±10 %).
  * Only gold's 15m passed, and against the lean: strong leans were followed by a small pullback. BTC's CIs touched 50 %; 1h and above failed.
  * Measured again 2026-12-30 with the live absorption rule (windowAbsorption): gold's 5m row no longer passes the Aug–Sep selection, so it has no tag.
+ * That run read the same Oct 1 – Nov 20 hold-out a second time, so for gold it is no longer strictly "judged once"; it chose nothing.
  */
 export function biasTag(inst: Inst | null, tfId: string, leanX: number): HitTag | null {
   if (inst !== 'XAU' || !Number.isFinite(leanX) || leanX === 0) return null;

@@ -261,7 +261,8 @@ the hold-out, p 0.88), and the other coin's 1h return as a level input (`xret`, 
 PR #1 changed the live absorption input (order-flow.ts) from a flat 0.3 per absorbed bar to 0.15 × the bar's volume in window medians (at most
 2.5), while `bias.mjs` and `panel.mjs` kept 0.3, so gold's percentages were for a formula the panel no longer used. Both now call the panel's
 own `windowAbsorption` (`src/shared/bar-flow.ts`). Same data (the 5m klines downloaded again, checksums verified), splits and rules as above.
-The old code on that data gives the published bias rows again, so the changes below come from the formula alone. The §1–§4 tables are the first run.
+This reads the hold-out a second time; thresholds were
+still picked on validation only. The old code on that data gives the published bias rows again, so the changes below come from the formula alone. The §1–§4 tables are the first run.
 
 | Gold signal | Horizon | Threshold | Before: hold-out hit % | After: hold-out hit % | Fires | Months > 50 % | q (56 tests)¹ | Verdict |
 |---|---|---|---|---|---|---|---|---|
