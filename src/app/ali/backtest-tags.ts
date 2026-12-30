@@ -3,7 +3,7 @@
  *
  * Each instrument was tested on its own data only (Binance UM perps, Jan 1 – Nov 20 2026; no cross-asset inputs). For every reading the firing
  * threshold came from Jan–Jul, was picked on Aug–Sep, and was judged once on the untouched Oct 1 – Nov 20 hold-out: how often the next bars'
- * return went the expected way when it fired, with a day-block bootstrap 95 % CI, the share of bars it fired on, and the months above 50 %.
+ * return went the expected way when it fired, with a day-block bootstrap 90 % CI, the share of bars it fired on, and the months above 50 %.
  * Kept only where that CI excludes 50 %, it also holds on the return left after a past-returns / volatility / seasonality baseline, the
  * neighbouring thresholds stay above 50 %, ≥ 70 % of months are above 50 %, and it survives Benjamini–Hochberg (q ≤ 0.10) over all 56
  * signal × horizon tests. Small, real tilts for context, not trade signals: costs (~10 bps a round trip) eat most of them.
@@ -14,7 +14,7 @@ export interface HitTag {
   name: string; horizon: string;
   /** The direction the backtest favours now (1 up, −1 down). */
   dir: 1 | -1;
-  /** Hold-out hit-rate and its 95 % CI (0…1), the share of bars it fires on, and the months above 50 % (Jan–Nov 2026). */
+  /** Hold-out hit-rate and its 90 % CI (0…1), the share of bars it fires on, and the months above 50 % (Jan–Nov 2026). */
   hit: number; lo: number; hi: number; coverage: number; months: string;
   /** Why, for the detail line. */
   text: string;
@@ -28,19 +28,19 @@ export function instOf(symbol: string | null | undefined): Inst | null {
 /** "54 % (backtest)": the tag's short form. */
 export const tagText = (t: HitTag): string => `${t.dir > 0 ? '↑' : '↓'} ${Math.round(t.hit * 100)} % (backtest)`;
 export const tagDetail = (t: HitTag): string =>
-  `${t.text} Backtest (hold-out Oct 1 – Nov 20 2026): the next ${t.horizon} went ${t.dir > 0 ? 'up' : 'down'} ${(t.hit * 100).toFixed(1)} % of the time (95 % CI ${(t.lo * 100).toFixed(1)}–${(t.hi * 100).toFixed(1)} %; a coin flip is 50 %), firing on ${(t.coverage * 100).toFixed(1)} % of bars; ${t.months} months above 50 %.`;
+  `${t.text} Backtest (hold-out Oct 1 – Nov 20 2026): the next ${t.horizon} went ${t.dir > 0 ? 'up' : 'down'} ${(t.hit * 100).toFixed(1)} % of the time (90 % CI ${(t.lo * 100).toFixed(1)}–${(t.hi * 100).toFixed(1)} %; a coin flip is 50 %), firing on ${(t.coverage * 100).toFixed(1)} % of bars; ${t.months} months above 50 %.`;
 
 /**
  * The bias of one timeframe: `leanX` is its bar-made score in multiples of the timeframe's usual lean (1× is what reads ±5 %, 2× ±10 %).
- * Only gold passed, and against the lean: strong 5m/15m leans were followed by a small pullback. BTC's CIs touched 50 %; 1h and above failed.
+ * Only gold's 15m passed, and against the lean: strong leans were followed by a small pullback. BTC's CIs touched 50 %; 1h and above failed.
+ * Measured again 2026-12-30 with the live absorption rule (windowAbsorption): gold's 5m row no longer passes the Aug–Sep selection, so it has no tag.
  */
 export function biasTag(inst: Inst | null, tfId: string, leanX: number): HitTag | null {
   if (inst !== 'XAU' || !Number.isFinite(leanX) || leanX === 0) return null;
   const dir: 1 | -1 = leanX > 0 ? -1 : 1, a = Math.abs(leanX);
   const why = (x: number): string => `Gold's ${tfId} inputs lean ${leanX > 0 ? 'bullish' : 'bearish'} at ≥ ${x * 5} %: on gold such leans were followed by a small pullback more often than not.`;
-  if (tfId === '15m' && a >= 3) return { name: 'Bias 15m ≥ 15 %', horizon: 'hour (4 × 15m)', dir, hit: 0.669, lo: 0.580, hi: 0.750, coverage: 0.024, months: '9/11', text: `${why(3)} Rare (about 2 % of bars), so the CI is wide.` };
-  if (tfId === '15m' && a >= 2) return { name: 'Bias 15m ≥ 10 %', horizon: '15m bar', dir, hit: 0.541, lo: 0.511, hi: 0.573, coverage: 0.126, months: '9/11', text: why(2) };
-  if (tfId === '5m' && a >= 1.5) return { name: 'Bias 5m ≥ 7.5 %', horizon: '5m bar', dir, hit: 0.521, lo: 0.507, hi: 0.535, coverage: 0.260, months: '11/11', text: why(1.5) };
+  if (tfId === '15m' && a >= 3) return { name: 'Bias 15m ≥ 15 %', horizon: 'hour (4 × 15m)', dir, hit: 0.673, lo: 0.590, hi: 0.747, coverage: 0.023, months: '10/11', text: `${why(3)} Rare (about 2 % of bars), so the CI is wide.` };
+  if (tfId === '15m' && a >= 2) return { name: 'Bias 15m ≥ 10 %', horizon: '15m bar', dir, hit: 0.542, lo: 0.510, hi: 0.574, coverage: 0.123, months: '9/11', text: why(2) };
   return null;
 }
 
@@ -70,5 +70,5 @@ export function bookTag(inst: Inst | null, lnRatio1: number | null): HitTag | nu
 /** Every reading that passed, per instrument, for the panel's list (whether or not it fires now). */
 export const PASSED: Record<Inst, readonly string[]> = {
   BTC: ['15m taker flow at the top 5 % → fades over the next 15m: 53.6 % (51.2–56.2)', 'Book ±1 % at the top 25 % → its way over the next 15m: 55.2 % (52.3–57.9); top 50 % → next hour: 53.9 % (50.7–56.6)', 'Book ±5 % at the top 10 % → next 15m: 55.9 % (50.4–60.6), not read live (the live book does not reach ±5 %)'],
-  XAU: ['Bias 5m ≥ 7.5 % → against it over the next 5m bar: 52.1 % (50.7–53.5)', 'Bias 15m ≥ 10 % → against it over the next 15m bar: 54.1 % (51.1–57.3)', 'Bias 15m ≥ 15 % → against it over the next hour: 66.9 % (58.0–75.0), rare'],
+  XAU: ['Bias 15m ≥ 10 % → against it over the next 15m bar: 54.2 % (51.0–57.4)', 'Bias 15m ≥ 15 % → against it over the next hour: 67.3 % (59.0–74.7), rare'],
 };
