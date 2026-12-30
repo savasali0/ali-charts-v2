@@ -99,8 +99,8 @@ function paintPosition(ctx: CanvasRenderingContext2D, d: Drawing, pr: Projection
   const account = e?.account ?? positionDefaults.account, riskPct = e?.riskPct ?? positionDefaults.riskPct, risk$ = account * riskPct / 100;
   const qty = f.risk > 0 ? risk$ / f.risk : 0, reward$ = qty * f.reward, narrow = pr.w < 520;
   const pct = (x: number): string => `${x < 1 ? x.toFixed(2) : x.toFixed(1)}%`, ratio = Number.isFinite(f.ratio) ? f.ratio.toFixed(2) : '–';
-  const sideText = (word: string, price: number, pc: number, pts: number, amount: number, sign: number): string => {
-    const parts = [word];
+  const sideText = (price: number, pc: number, pts: number, amount: number, sign: number): string => {
+    const parts: string[] = [];
     if (show.price) parts.push(fmtPrice(price));
     if (show.pct) parts.push(signed(sign, pct(pc)));
     if (show.pts && !narrow) parts.push(signed(sign, fmtPrice(pts)));
@@ -112,11 +112,11 @@ function paintPosition(ctx: CanvasRenderingContext2D, d: Drawing, pr: Projection
   // Outside its edge where the plot has room, else just inside it.
   const place = (y: number, away: number): number => { const out = y + away * 14; return out < 11 || out > pr.h - 11 ? y - away * 14 : out; };
   if (!minimal) {
-    pill(ctx, sideText('Target', f.target, f.rewardPct, f.reward, reward$, 1), cx, place(yt, up ? -1 : 1), win, '#fff', pr, alpha);
-    pill(ctx, sideText('Stop', f.stop, f.riskPct, f.risk, risk$, -1), cx, place(ys, up ? 1 : -1), loss, '#fff', pr, alpha);
+    pill(ctx, t('Target {figures}', { figures: sideText(f.target, f.rewardPct, f.reward, reward$, 1) }), cx, place(yt, up ? -1 : 1), win, '#fff', pr, alpha);
+    pill(ctx, t('Stop {figures}', { figures: sideText(f.stop, f.riskPct, f.risk, risk$, -1) }), cx, place(ys, up ? 1 : -1), loss, '#fff', pr, alpha);
   }
   // The entry's: the open P&L while the position runs (its start passed, its end not yet) at the price now.
-  const mid = [f.side === 'long' ? 'Long' : 'Short', `R:R ${ratio}`];
+  const mid = [f.side === 'long' ? t('Long') : t('Short'), `R:R ${ratio}`];
   if (show.qty && qty > 0 && !narrow) mid.push(`Qty ${qtyOf(qty)}`);
   const live = paintContext.mark > 0 && paintContext.now >= d.points[0]!.t && paintContext.now <= d.points[1]!.t;
   let midBg = p.dark ? 'rgba(30,31,36,0.94)' : 'rgba(255,255,255,0.95)', midFg = p.text;

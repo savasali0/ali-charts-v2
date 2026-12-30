@@ -53,7 +53,7 @@ test('a layout carries whose candles the TPO reads (as exchange and kind, so it 
 });
 
 test('a file can come from anywhere: every field is checked, anything else gets its default', () => {
-  const junk = readSettings({ timeframe: '2h', layer: 'gamma', show: { depth: 'yes', oi: false, evil: true }, ladderMode: 'tiles', ladderCurves: 4, ladderShow: 7, grouping: -5,
+  const junk = readSettings({ timeframe: '7h', layer: 'gamma', show: { depth: 'yes', oi: false, evil: true }, ladderMode: 'tiles', ladderCurves: 4, ladderShow: 7, grouping: -5,
     heat: { style: 'neon', contrast: 999, smooth: 'sometimes', auto: 'no' }, lt: { halfLifeBp: 'x', view: 'radar' }, barStats: ['vol', 3, null], barStatOptions: { imbRatio: Infinity, extra: 1 }, scope: 'futures', pullStack: 30 } as never);
   assert.equal(junk.timeframe, '1h');
   assert.equal(junk.layer, 'liquidity');
@@ -61,7 +61,7 @@ test('a file can come from anywhere: every field is checked, anything else gets 
   assert.equal(junk.show.oi, false, 'a valid field of a partly broken object is kept');
   assert.ok(!('evil' in junk.show));
   assert.deepEqual([junk.ladderMode, junk.ladderCurves, junk.ladderShow, junk.grouping, junk.scope, junk.pullStack], ['compact', 5, 'both', 'auto', 'all', 0]);
-  assert.deepEqual(junk.heat, { style: 'size', auto: true, contrast: 100, smooth: 'auto' });
+  assert.deepEqual(junk.heat, { style: 'size', auto: true, contrast: 100, smooth: 'auto', threshold: 35, persist: true });
   assert.equal(junk.lt.view, 'lines');
   assert.equal(junk.lt.halfLifeBp, defaults.lt.halfLifeBp);
   assert.deepEqual(junk.barStats, ['vol']);
@@ -94,7 +94,7 @@ test('export and import: the same layouts back, a stranger\'s file refused, a fu
   assert.deepEqual(importFile('not json'), { error: 'not-layouts' });
   assert.deepEqual(importFile(JSON.stringify({ format: 'liquiditymapperfast-layouts', version: 1, layouts: [{ name: 'x', panes: PANES }] })), { error: 'empty' }, 'no settings: not a layout');
   assert.deepEqual(importFile(' '.repeat(MAX_FILE_CHARS + 1)), { error: 'not-layouts' }, 'far larger than any layouts file');
-  const odd = importFile(JSON.stringify({ format: 'liquiditymapperfast-layouts', version: 1, layouts: [{ name: 'x', panes: PANES, settings: { timeframe: '2h', junk: 'x'.repeat(1000) } }] }));
+  const odd = importFile(JSON.stringify({ format: 'liquiditymapperfast-layouts', version: 1, layouts: [{ name: 'x', panes: PANES, settings: { timeframe: '7h', junk: 'x'.repeat(1000) } }] }));
   assert.ok('layouts' in odd);
   assert.equal(odd.layouts[0]!.settings.timeframe, '1h', 'kept as it will be applied');
   assert.ok(!('junk' in odd.layouts[0]!.settings), 'nothing else kept or written back');

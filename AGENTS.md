@@ -22,7 +22,7 @@ npm install
 npm run dev:client    # Vite UI, http://localhost:5173
 npm run dev           # full live server, http://127.0.0.1:8787
 npm run typecheck
-npm test              # ~30 known baseline failures; treat that as the baseline, not a regression, unless you just changed the failing area
+npm test              # every test passes and CI requires it: a failure is a regression (as root, the read-only history test fails: run as a normal user)
 npm run build:site
 npm run hl:record     # Hyperliquid wallet recorder (usually a launchd agent on the Mac)
 ```

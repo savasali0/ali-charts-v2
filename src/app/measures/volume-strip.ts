@@ -78,6 +78,11 @@ export function stripHistoryFrom(first: number, start: number, tf: number, cap =
  * view, 30 with the strip off (measured 2026-10-30, Karl: "if I zoom out a lot ... it almost seems like the UI freezes").
  */
 export const STRIP_MIN_PX = 2;
+/**
+ * The longest timeframe bars are added up into. Weeks, months and years are calendar buckets (`bucketStart`), which the strip and the zoomed
+ * candles, cut at multiples of a length, would not line up with: the exchange's Monday weeks stood beside Thursday ones.
+ */
+const STRIP_MAX_MS = 86_400_000;
 
 /**
  * The timeframe of the strip's bars over `span` ms drawn `pw` pixels wide: the chart's own (`tfMs`) while its bars are at least `min`
@@ -87,7 +92,7 @@ export function stripTimeframe(tfMs: number, span: number, pw: number, min = STR
   const own = Object.entries(TIMEFRAMES).find(([, ms]) => ms === tfMs);
   const wide = (ms: number): boolean => !(span > 0 && pw > 0) || pw * ms / span >= min;
   if (!own || wide(tfMs)) return { ms: tfMs, name: own?.[0] ?? '' };
-  const longer = Object.entries(TIMEFRAMES).filter(([, ms]) => ms > tfMs && ms % tfMs === 0).sort((a, b) => a[1] - b[1]);
+  const longer = Object.entries(TIMEFRAMES).filter(([, ms]) => ms > tfMs && ms <= STRIP_MAX_MS && ms % tfMs === 0).sort((a, b) => a[1] - b[1]);
   const [name, ms] = longer.find(([, ms]) => wide(ms)) ?? longer[longer.length - 1] ?? own;
   return { ms, name };
 }

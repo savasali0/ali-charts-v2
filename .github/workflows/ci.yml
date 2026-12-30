@@ -28,8 +28,7 @@ jobs:
         working-directory: .
         run: |
           node --test build/tools/tests/{ali-*,app-net,price-history,v2-price-history,app-liq-levels,bybit-full-refresh-trace,history-import*,request-guard,webmcp-token}.test.mjs
-      # The upstream suite has known failures documented in README. Keep the result visible separately.
-      - name: Full regression suite (informational)
-        continue-on-error: true
+      # Every test must pass: there is no list of known failures, so any failure here is a new one.
+      - name: Full regression suite
         timeout-minutes: 8
         run: node --test --test-reporter=spec build/tools/tests/*.test.mjs

@@ -778,7 +778,7 @@ export class HeatPane {
     const basis = [...this.#aliBasis.offsets].map(([k, o]) => `${k}:${o.toFixed(3)}`).join(',');
     let m = this.#aliVp;
     if (!m || m.answer !== answer || m.step !== step || m.share !== share || m.basis !== basis) m = this.#aliVp = { answer, step, share, basis, shape: profileShape(shiftedProfile(answer, this.#aliBasis), step, share) };
-    if (m.shape) paintVolumeProfileAli(this.#aliFrame(ctx, state, pw, ph), m.shape, { share, width: look.width * (isPhone() ? 1.5 : 1) * (this.#lodFrame.sellBuyAlpha > 0.3 ? 0.55 : 1), label: 'Volume profile · visible range', split: look.split, vaShade: look.vaShade, pocLine: look.pocLine, labels: look.labels });
+    if (m.shape) paintVolumeProfileAli(this.#aliFrame(ctx, state, pw, ph), m.shape, { share, width: look.width * (isPhone() ? 1.5 : 1) * (this.#lodFrame.sellBuyAlpha > 0.3 ? 0.55 : 1), label: t('Volume profile · visible range'), split: look.split, vaShade: look.vaShade, pocLine: look.pocLine, labels: look.labels });
   }
   /** The footprint's imbalance marks, worked out once a load (or when the options change). */
   #footprintMarks = new FootprintMarks();

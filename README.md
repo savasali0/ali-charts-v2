@@ -168,8 +168,7 @@ npm run typecheck
 npm test
 ```
 
-The V2 test run passed **3,849 of 3,869 tests**. The 20 remaining failures cover interface defaults, themes, translation coverage,
-compact layouts, timeframes and saved layouts. All 107 targeted tests and four separate security tests passed.
+The whole suite passes, and CI requires it to: a failing test turns the checks red.
 
 ## Project layout
 

@@ -237,11 +237,14 @@ test("zoomed out, the strip's bars are of the shortest longer timeframe that kee
   const D = 24 * H, M = 60_000;
   // The chart's own while wide enough: 14 days of hourly bars in 1,500 px are 4.5 px each.
   assert.deepEqual(stripTimeframe(H, 14 * D, 1500), { ms: H, name: '1h' });
-  // 45 days: hourly bars 1.4 px, four-hour ones 5.6.
-  assert.deepEqual(stripTimeframe(H, 45 * D, 1500), { ms: 4 * H, name: '4h' });
+  // 45 days: hourly bars 1.4 px, two-hour ones 2.8.
+  assert.deepEqual(stripTimeframe(H, 45 * D, 1500), { ms: 2 * H, name: '2h' });
   // 400 days: days, 3.75 px; past what a day can keep wide, still a day.
   assert.deepEqual(stripTimeframe(H, 400 * D, 1500), { ms: D, name: '1d' });
   assert.deepEqual(stripTimeframe(H, 2000 * D, 1500), { ms: D, name: '1d' });
+  // Never a week or a month, which are calendar buckets; a chart of longer candles than a day keeps its own.
+  assert.deepEqual(stripTimeframe(D, 2000 * D, 1500), { ms: D, name: '1d' });
+  assert.deepEqual(stripTimeframe(7 * D, 9000 * D, 1500), { ms: 7 * D, name: '1w' });
   // A whole number of the chart's candles: from 15 minutes the next is 30, then the hour.
   assert.deepEqual(stripTimeframe(15 * M, 14 * D, 1500), { ms: 30 * M, name: '30m' });
   assert.equal(stripTimeframe(15 * M, 14 * D, 1500, 4).ms, H);

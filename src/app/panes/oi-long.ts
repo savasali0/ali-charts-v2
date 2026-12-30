@@ -1,6 +1,7 @@
 import type { OiBar } from '../store.ts';
 import type { OiPart } from '../oi-change.ts';
-import { stripTimeframe } from '../measures/volume-strip.ts';
+import { STRIP_MIN_PX } from '../measures/volume-strip.ts';
+import { BYBIT_OI_PERIODS } from '../../shared/history.ts';
 
 /**
  * The OI pane's long view (pure, tested in tests/app-oi-long.test.mts). The readings the page holds are the chart's last 500 candles (21 days
@@ -13,19 +14,20 @@ import { stripTimeframe } from '../measures/volume-strip.ts';
  */
 
 const MINUTE = 60_000, DAY = 86_400_000;
-/** Bybit's shortest open-interest period: a one-minute chart's long view is read in five-minute readings. */
-const BYBIT_MIN_PERIOD_MS = 300_000;
+/** The periods Bybit serves its open interest at, shortest first: a one-minute chart's long view is read in five-minute readings. */
+const BYBIT_PERIODS_MS: readonly number[] = Object.keys(BYBIT_OI_PERIODS).map(Number).sort((a, b) => a - b);
 /** How long a read that failed (or never answered) waits before the window is asked again. */
 export const OI_LONG_RETRY_MS = MINUTE;
 /** How long a read may take, all its pages together (each is 15 s at most): one that has not answered by then is given up. */
 export const OI_LONG_DEADLINE_MS = 60_000;
 
 /**
- * The period of the readings read for a view: the chart's own while its readings would be at least 2 px apart, else the shortest longer
- * timeframe that is (as the Volume strip's bars, `stripTimeframe`), never under Bybit's five minutes. A view is then read in at most a reading
- * for every 2 px, a few of Bybit's 200-reading pages, well inside the twelve its reader asks at most.
+ * The period of the readings read for a view: the shortest of Bybit's own, no shorter than the chart's, whose readings are at least 2 px apart,
+ * and a day at the most. Only a period Bybit serves: a two-hour one is read as twice the hourly readings, so a full window
+ * (`OI_LONG_MAX_ROWS`) took more than the twelve pages its reader asks at most and lost the readings at its start.
  */
-export const oiLongPeriod = (tfMs: number, span: number, pw: number): number => Math.max(BYBIT_MIN_PERIOD_MS, stripTimeframe(tfMs, span, pw).ms);
+export const oiLongPeriod = (tfMs: number, span: number, pw: number): number =>
+  BYBIT_PERIODS_MS.find(ms => ms >= tfMs && (!(span > 0 && pw > 0) || pw * ms / span >= STRIP_MIN_PX)) ?? BYBIT_PERIODS_MS[BYBIT_PERIODS_MS.length - 1]!;
 
 /** Where the readings held give way to Bybit's history: the bar (`index` in the line, `t` its time) and the scale it is put at. */
 export interface OiLongSeam { index: number; t: number; k: number }

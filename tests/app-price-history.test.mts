@@ -30,9 +30,9 @@ test('month-scale views choose daily bars, with padded bounded dates', () => {
 
 test('a small zoom around a resolution boundary retains its interval', () => {
   const view = { t0: NOW - 420 * HOUR, t1: NOW };
-  assert.equal(priceWindow(view, 1_500, NOW)!.tf, '4h');
+  assert.equal(priceWindow(view, 1_500, NOW)!.tf, '2h');
   assert.equal(priceWindow(view, 1_500, NOW, HOUR)!.tf, '1h');
-  assert.equal(priceWindow({ t0: NOW - 500 * HOUR, t1: NOW }, 1_500, NOW, HOUR)!.tf, '4h');
+  assert.equal(priceWindow({ t0: NOW - 500 * HOUR, t1: NOW }, 1_500, NOW, HOUR)!.tf, '2h');
 });
 
 test('a view whose days one read cannot hold is asked in weeks, and a view zoomed out over decades still gets a line (Karl, 2026-11-07)', () => {
@@ -51,6 +51,10 @@ test('a view whose days one read cannot hold is asked in weeks, and a view zoome
   }
   // Weeks held do not keep a view the days fit in weeks: back under the ceiling it is days again.
   assert.equal(priceWindow(view(PRICE_QUERY_BARS), 1_100, NOW, WEEK, HOUR)!.tf, '1d');
+  // The chart's calendar timeframes (1M to 1Y) are never the line's: this cache has no such bars, and cut 30-day ones it named months.
+  assert.equal(priceWindow({ t0: NOW - 3_000 * DAY, t1: NOW }, 1_500, NOW, 0, HOUR)!.tf, '1w');
+  // Weekly candles past what one read of them holds: the newest weeks, never a day's bars.
+  assert.equal(priceWindow({ t0: 0, t1: NOW }, 1_500, NOW, 0, WEEK)!.tf, '1w');
   // A right-button drag zooms out without a limit: past 2,000 weeks the newest of them, never nothing.
   for (const years of [40, 300]) {
     const far = priceWindow({ t0: NOW - years * 365 * DAY, t1: NOW + 30 * DAY }, 1_100, NOW, WEEK, HOUR)!;

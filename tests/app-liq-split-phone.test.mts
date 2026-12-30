@@ -115,8 +115,8 @@ const NOTE = 'Hyperliquid liquidations and stops at 21:45 · Powered by HyperTra
 
 test('on a short map the note under the legend ends above the volume strip\'s names: fewer lines, one at least (the phone held sideways, 844 x 207)', () => {
   const ph = 138, foot = stripNamesTop(ph, volumeBand(ph)), history = { x0: 196, x1: 334, top: 74 };
-  assert.equal(foot, 102, 'the names\' plates start 4 px into the 34 px strip');
-  // Under the "depth recorded from" note: one line (87 to 99); the second would run under "Binance 15m candles" (102 to 116).
+  assert.equal(foot, 106, 'the names\' plates start 4 px into the strip, 30 px and its 6 px of room');
+  // Under the "depth recorded from" note: one line (87 to 99); the second would run under "Binance 15m candles" (106 to 120).
   const low = layNote(measure10, NOTE, 368, { ph, under: 74, foot, history });
   assert.equal(low.top, 87);
   assert.equal(low.lines.length, 1, JSON.stringify(low.lines));
