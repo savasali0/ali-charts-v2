@@ -71,7 +71,7 @@ export class Refill {
     for (let h = since; h < now; h += HOUR_MS) held.again.add(h);
     const epoch = kept.writeEpoch();
     const done = await importHistory({
-      url: source.url, held, since, now, budgetMs: 0, ...(this.o.signal ? { signal: this.o.signal } : {}),
+      url: source.url, ...(source.behind ? { behind: source.behind } : {}), held, since, now, budgetMs: 0, ...(this.o.signal ? { signal: this.o.signal } : {}),
       add: columns => this.o.late.addColumns(kept, columns),
       addRows: rows => this.o.late.addRows(kept, rows),
       landed: hour => this.o.late.landed(hour),

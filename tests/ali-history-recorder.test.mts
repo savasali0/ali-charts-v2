@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { chooseHistory, decodeHour, heldOf, HOUR_MS, importHistory } from '../src/app/browser/history-import.ts';
-import { BTC_STEP, HourWriter, recordingSteps, storesFor } from '../src/server/ali/history-recorder.mts';
+import { BTC_STEP, HourWriter, hoursFrom, recordingSteps, storesFor } from '../src/server/ali/history-recorder.mts';
 import { BTC, EXTRA_COINS } from '../src/shared/coins.ts';
 import { DepthRecorder } from '../src/shared/recorder.ts';
 import { relayUrl } from '../src/app/ali/relay.ts';
@@ -85,8 +85,25 @@ test('recorded BTC loads when the public service refuses, and its hours are left
   const done = await importHistory({ url: source.url, latest: Promise.resolve(source.latest), held: heldOf([]), since: HOUR, now, fetcher, add: columns => { got.push(...columns.map(c => c.column.t)); return columns.length; } });
   assert.deepEqual(got, [HOUR + 60_000, HOUR + 120_000]);
   assert.deepEqual(done.steps, { [id]: BTC_STEP });
+  // The public latest.json answers but its hour files do not: each such hour comes from the local recording, and is not marked read.
+  const latest = await fetcher('http://own/btc/latest.json');
+  for (const broken of ['403', 'network'] as const) {
+    const half = async (url: string) => {
+      if (url === 'https://public/btc/latest.json') return latest;
+      if (url.startsWith('https://public/') && broken === 'network') throw new Error('network down');
+      return fetcher(url);
+    };
+    const first = await chooseHistory(['https://public/btc', 'http://own/btc'], { fetcher: half });
+    assert.deepEqual([first?.url, first?.standIn, first?.behind], ['https://public/btc', false, 'http://own/btc']);
+    const filled = await importHistory({ url: first!.url, behind: first!.behind!, latest: Promise.resolve(first!.latest), held: heldOf([]), since: HOUR, now, fetcher: half, add: columns => columns.length });
+    assert.deepEqual([filled.columns, filled.failed, filled.read.length], [2, 0, 0], broken);
+  }
   const none = await chooseHistory(['https://public/btc'], { fetcher });
   assert.equal(none?.latest.error, 'latest.json: HTTP 403');
   assert.ok(asked.includes('https://public/btc/latest.json'));
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('a backfill setting that is not a number keeps the default', () => {
+  assert.deepEqual([undefined, '', 'abc', '1h', '0', '3', '99', '-2'].map(v => hoursFrom(v, 1, 24)), [1, 1, 1, 1, 0, 3, 24, 0]);
 });

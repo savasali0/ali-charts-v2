@@ -197,7 +197,7 @@ async function readRecordings(database: string, lock: string, history: readonly 
   if (source) {
     const kept = recordings, now = Date.now(), since = importSince(now, historyHours, BROWSER_RETENTION_MS), held = heldOf(kept.columns.load(since), kept.coverage.load(since), kept.importedHours(), kept.staleHours()), epoch = kept.writeEpoch();
     const done = await importHistory({
-      url: source.url, held, since, now, signal: historyAbort.signal, latest: Promise.resolve(source.latest),
+      url: source.url, ...(source.behind ? { behind: source.behind } : {}), held, since, now, signal: historyAbort.signal, latest: Promise.resolve(source.latest),
       add: columns => late.on ? late.addColumns(kept, columns) : kept.importColumns(columns),
       addRows: rows => late.on ? late.addRows(kept, rows) : kept.importRows(rows),
       landed: (hour, sealed) => { late.landed(hour); if (sealed && !source.standIn) void kept.markImported([hour], epoch); },

@@ -513,6 +513,8 @@ type Fetch = (url: string, init: { signal: AbortSignal }) => Promise<{ ok: boole
 export interface ImportOptions {
   /** The service's folder for the coin (`historyUrl`). */
   url: string;
+  /** Another service's folder, asked for an hour whose file here cannot be read (`HistorySource.behind`). */
+  behind?: string;
   /** What the page holds, read from its recordings. */
   held: Held;
   /** Adds columns to the recordings (memory and storage); returns how many it took. */
@@ -569,7 +571,7 @@ export async function readLatest(url: string, { latestMs = 2_000, fetcher = (u, 
 }
 
 /** The history service a page reads: its folder, what its `latest.json` said, and whether it only stands in for one that did not answer. */
-export interface HistorySource { url: string; latest: LatestAnswer; standIn: boolean }
+export interface HistorySource { url: string; latest: LatestAnswer; standIn: boolean; /** The folder an hour is read from when this service's file of it cannot be. */ behind?: string }
 
 /**
  * The first of `urls` whose `latest.json` can be read and names recordings, all asked at once so a dead service costs the ones after it no
@@ -581,7 +583,7 @@ export async function chooseHistory(urls: readonly string[], options: { latestMs
   const asked = urls.map(url => readLatest(url, options));
   for (const [i, answer] of asked.entries()) {
     const latest = await answer;
-    if (latest.latest && (Object.keys(latest.latest.steps).length > 0 || (latest.latest.trades?.length ?? 0) > 0)) return { url: urls[i]!, latest, standIn: i > 0 };
+    if (latest.latest && (Object.keys(latest.latest.steps).length > 0 || (latest.latest.trades?.length ?? 0) > 0)) return { url: urls[i]!, latest, standIn: i > 0, ...(urls[i + 1] ? { behind: urls[i + 1]! } : {}) };
   }
   return { url: urls[0]!, latest: await asked[0]!, standIn: false };
 }
@@ -590,7 +592,7 @@ export async function chooseHistory(urls: readonly string[], options: { latestMs
  * Reads the hours the page lacks, newest first, and adds their minutes. Resolves at the budget or when every hour is in; hours still
  * missing keep loading (`rest`) and call `landed`. Never rejects.
  */
-export function importHistory({ url, held, add, addRows, since, now, budgetMs = 5_000, latestMs = 2_000, fetcher = (u, init) => fetch(u, init), latest: asked, landed, signal }: ImportOptions): Promise<ImportDone> {
+export function importHistory({ url, behind, held, add, addRows, since, now, budgetMs = 5_000, latestMs = 2_000, fetcher = (u, init) => fetch(u, init), latest: asked, landed, signal }: ImportOptions): Promise<ImportDone> {
   const done = { hours: 0, columns: 0, rows: 0, failed: 0, read: [] as number[] };
   let found: { steps: Record<string, number>; tiles: TilesInfo | null } | null = null, problem: string | undefined, late = false, finished = false, reading = 0;
   let queue: number[] = [];
@@ -637,12 +639,19 @@ export function importHistory({ url, held, add, addRows, since, now, budgetMs = 
         signal?.addEventListener('abort', stop);
         try {
           const joined = await openFromParts(hour, own.signal);
-          let file: ReturnType<typeof decodeHour>, cache = '';
+          let file: ReturnType<typeof decodeHour> = null, cache = '';
           if (joined) file = decodeHour(joined);
           else {
-            const r = await fetcher(address(hour), { signal: own.signal });
-            file = r.ok ? decodeHour(await r.arrayBuffer()) : null;
-            cache = r.headers?.get('cache-control') ?? '';
+            try {
+              const r = await fetcher(address(hour), { signal: own.signal });
+              file = r.ok ? decodeHour(await r.arrayBuffer()) : null;
+              cache = r.headers?.get('cache-control') ?? '';
+            } catch (error) { if (!behind || own.signal.aborted) throw error; }
+          }
+          if (behind && file?.hour !== hour) {
+            // Not marked read (`cache`): the service itself may give the whole hour another time.
+            const r = await fetcher(`${behind}/m1/${String(hour).padStart(13, '0')}.bin`, { signal: own.signal });
+            file = r.ok ? decodeHour(await r.arrayBuffer()) : null; cache = '';
           }
           if (!file || file.hour !== hour) { done.failed++; continue; }
           await nextTask();

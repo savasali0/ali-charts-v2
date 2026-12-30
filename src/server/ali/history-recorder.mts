@@ -22,7 +22,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { Engine, type OiReading, type OiStore } from '../../shared/engine.ts';
-import { browserVenues } from '../../shared/venues.ts';
+import { browserVenues, type BrowserVenue } from '../../shared/venues.ts';
 import { BTC, EXTRA_COINS, instrumentIdFor, type Coin } from '../../shared/coins.ts';
 import { SIZE_EDGES, type FootprintMinuteRow, type FootprintStore } from '../../shared/footprint.ts';
 import type { Column, ColumnStore } from '../../shared/recorder.ts';
@@ -39,10 +39,17 @@ const MAGIC = 0x484c4d43; // 'HLMC'
 
 /** The public service's grid step for every BTC book (its latest.json, 2026-12-30): a page drops minutes on another step than those it holds. */
 export const BTC_STEP = 20;
+/** The markets a coin is recorded from: those it is listed on, without the ones a person has to add (MEXC). */
+const recordedVenues = (coin: Coin): BrowserVenue[] => browserVenues(coin).filter(v => v.listed && v.recommended);
+/** Hours from an environment variable, held to 0..`most`; the default when it is unset or not a number. */
+export function hoursFrom(value: string | undefined, fallback: number, most: number): number {
+  const hours = value === undefined || value.trim() === '' ? NaN : Number(value);
+  return Number.isFinite(hours) ? Math.min(most, Math.max(0, hours)) : fallback;
+}
 /** The grid steps a coin is recorded on: what its files are on already (a restart must not change them), and BTC's own for new books. */
 export function recordingSteps(coin: Coin, kept: Readonly<Record<string, number>>): Map<string, number> {
   const steps = new Map(Object.entries(kept));
-  if (coin.coin === 'BTC') for (const venue of browserVenues(coin)) { const id = venue.listed && venue.recommended ? instrumentIdFor(venue.id, coin) : null; if (id && !steps.has(id)) steps.set(id, BTC_STEP); }
+  if (coin.coin === 'BTC') for (const venue of recordedVenues(coin)) { const id = instrumentIdFor(venue.id, coin); if (id && !steps.has(id)) steps.set(id, BTC_STEP); }
   return steps;
 }
 
@@ -214,8 +221,8 @@ export function storesFor(w: HourWriter): { columns: ColumnStore; footprint: Foo
 function main(): void {
   const root = process.env.ALI_HISTORY_DIR ?? path.join(os.homedir(), 'charting', 'history');
   const days = Math.max(1, Number(process.env.ALI_HISTORY_DAYS ?? 7));
-  const backfillHours = Math.min(7 * 24, Math.max(0, Number(process.env.ALI_BACKFILL_HOURS ?? 24)));
-  const btcHours = Math.min(24, Math.max(0, Number(process.env.ALI_BTC_BACKFILL_HOURS ?? 1)));
+  const backfillHours = hoursFrom(process.env.ALI_BACKFILL_HOURS, 24, 7 * 24);
+  const btcHours = hoursFrom(process.env.ALI_BTC_BACKFILL_HOURS, 1, 24);
   const wanted = (process.env.ALI_HISTORY_COINS ?? 'BTC,XAU,NAS100,EURUSD').split(',').map(s => s.trim().toUpperCase()).filter(Boolean);
   const log = (...a: unknown[]): void => console.log(new Date().toISOString(), ...a);
   const runs: { coin: Coin; engine: Engine; writer: HourWriter; hours: number }[] = [];
@@ -223,7 +230,7 @@ function main(): void {
     const coin = [BTC, ...EXTRA_COINS].find(c => c.coin === name);
     if (!coin) { log(`${name}: not a built-in market, skipped`); continue; }
     const writer = new HourWriter(root, coin.coin, days);
-    const venues = browserVenues(coin).filter(v => v.listed && v.recommended), hours = coin === BTC ? btcHours : backfillHours;
+    const venues = recordedVenues(coin), hours = coin === BTC ? btcHours : backfillHours;
     // A day and more in memory, so the backfilled minutes are held (and written) like the live ones; a budget per action well above a
     // page's (the venues' own pacing still applies, shared/recovery.ts).
     const engine = new Engine({ coin, tier: coin.tier, venues, retentionMs: (hours + 2) * HOUR_MS, gridSteps: recordingSteps(coin, writer.steps), recoveryBudget: { pages: 80, rows: 80_000, ms: 90_000, inflight: 2 }, ...storesFor(writer) });
@@ -236,7 +243,7 @@ function main(): void {
   // Backfill: once the feeds are live, the past hours newest first, action after action while one still fills something; then again every
   // ten minutes for what was missed meanwhile.
   const backfill = async (run: (typeof runs)[number]): Promise<void> => {
-    const ids = browserVenues(run.coin).filter(v => v.listed).map(v => instrumentIdFor(v.id, run.coin)).filter((id): id is string => id !== null);
+    const ids = recordedVenues(run.coin).map(v => instrumentIdFor(v.id, run.coin)).filter((id): id is string => id !== null);
     for (let round = 0; round < 200; round++) {
       const now = Date.now(), windows: { from: number; to: number }[] = [];
       for (let h = 0; h < run.hours; h++) windows.push({ from: now - (h + 1) * HOUR_MS, to: now - h * HOUR_MS });
