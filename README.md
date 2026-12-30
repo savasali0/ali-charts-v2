@@ -183,7 +183,7 @@ The whole suite passes, and CI requires it to: a failing test turns the checks r
 
 ## Roadmap
 
-- [ ] Update the 20 upstream tests to the fork's defaults; add CI for the full suite
+- [x] Update the 20 upstream tests to the fork's defaults; add CI for the full suite
 - [ ] CME data (GC, NQ, 6E) next to the crypto-perp proxies
 - [ ] Real liquidation-print history, to test the liquidation ideas that are currently untestable
 - [ ] Re-run the research on new out-of-sample months and publish the drift
