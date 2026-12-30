@@ -11,11 +11,11 @@ test('tags are per instrument: BTC and gold each only for what passed on their o
   assert.equal(biasTag('XAU', '1h', 5), null, 'nothing passed at 1h and above');
 });
 
-test('gold\'s strong 5m/15m leans read against the lean, with the stronger threshold\'s rate', () => {
-  const a = biasTag('XAU', '15m', 3.2)!, b = biasTag('XAU', '15m', -2.1)!, c = biasTag('XAU', '5m', 1.6)!;
+test('gold\'s strong 15m leans read against the lean, with the stronger threshold\'s rate', () => {
+  const a = biasTag('XAU', '15m', 3.2)!, b = biasTag('XAU', '15m', -2.1)!;
   assert.equal(a.dir, -1); assert.ok(a.hit > 0.6 && a.lo > 0.5);
   assert.equal(b.dir, 1); assert.equal(b.horizon, '15m bar');
-  assert.equal(c.dir, -1); assert.equal(biasTag('XAU', '5m', 1.2), null);
+  assert.equal(biasTag('XAU', '15m', 1.9), null); assert.equal(biasTag('XAU', '5m', 4), null, 'the 5m row did not pass with the live absorption rule');
   assert.equal(tagText(b), '↑ 54 % (backtest)');
 });
 
@@ -29,7 +29,7 @@ test('BTC: an extreme 15m taker burst fades; a heavy side of the ±1 % book lean
 });
 
 test('every shipped tag\'s CI excludes a coin flip', () => {
-  for (const t of [biasTag('XAU', '15m', 3), biasTag('XAU', '15m', 2), biasTag('XAU', '5m', 1.5), cvdTag('BTC', 0.5), bookTag('BTC', 1), bookTag('BTC', 0.3)]) {
+  for (const t of [biasTag('XAU', '15m', 3), biasTag('XAU', '15m', 2), cvdTag('BTC', 0.5), bookTag('BTC', 1), bookTag('BTC', 0.3)]) {
     assert.ok(t && t.lo > 0.5 && t.hit < t.hi && t.coverage > 0 && t.coverage < 1, JSON.stringify(t));
   }
 });

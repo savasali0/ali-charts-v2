@@ -11,9 +11,9 @@ EURUSD/DXY, PAXG/QQQ/SPY) are **dropped by request** and nothing cross-asset shi
 * **Levels (BSL/SSL):** a *fair* take chance — distance + this hour-of-week's usual volatility + the move of the last 1h/4h toward the level —
   beats distance alone on the untouched hold-out at every horizon (15m +11.5 % Brier skill, 1h +4.9 %, 4h +2.0 %, 1D +1.2 %). The liquidation
   estimate's own inputs add nothing over it, so the earlier "edge over distance" (06c3430) was removed.
-* **Direction (vs a 50/50 coin flip, hold-out, 95 % CI):** 7 of 56 signal × horizon tests passed every check —
+* **Direction (vs a 50/50 coin flip, hold-out, 95 % CI):** 7 of 56 signal × horizon tests passed every check (6 since the 2026-12-30 re-run, §6) —
   BTC: 15m taker-flow extremes fade (53.6 %), a heavy side of the ±1 % book leans the next 15m its way (55.2 %) and the next hour (53.9 %),
-  the ±5 % book's extremes (55.9 %, rare); gold: strong 5m/15m order-flow leans are followed by a pullback (52.1 %, 54.1 %, and 66.9 % over the
+  the ±5 % book's extremes (55.9 %, rare); gold: strong 15m order-flow leans are followed by a pullback (54.2 %, and 67.3 % over the
   next hour at the rare ≥ 15 % lean). Nothing passed for BTC's bias, gold's CVD/absorption/book, or any timeframe at 1h and above.
 * Everything else (≈ 1,200 tests: absorption marks and stacked-imbalance zones as S/R, sweep reversal, OI/funding/top-trader regimes,
   sessions, big trades, the liquidation estimate) stayed within noise out of sample.
@@ -229,7 +229,7 @@ the hold-out, p 0.88), and the other coin's 1h return as a level input (`xret`, 
 
 **Kept / shipped**
 * Fair BSL/SSL chance (distance + session volatility + momentum toward the level), both instruments; pooled fit with a gold intercept.
-* Direction tags (hold-out rate, "55 % (backtest)"): BTC 15m taker-flow extremes (fade), BTC ±1 % book (its way, 15m / 1h); gold 5m/15m
+* Direction tags (hold-out rate, "55 % (backtest)"): BTC 15m taker-flow extremes (fade), BTC ±1 % book (its way, 15m / 1h); gold 15m
   bias leans (against). BTC ±5 % book passed but is not shown: the live book does not reach ±5 %.
 
 **Killed** (reason)
@@ -249,9 +249,37 @@ the hold-out, p 0.88), and the other coin's 1h return as a level input (`xret`, 
 * `level-edge.ts`: fit (Jan–Sep) with `seas`, `mom1h`, `mom4h`; `fair / model / edge / atPrice`; `seasOf`, `pctText`. Labels "BSL 31 % · $6.1M".
 * `order-flow.ts`: `p4` (fair 4h %) replaces the edge score in labels, list and next-target pick; liquidation-model detail says it showed no
   edge out of sample; the bias detail says the lean is not a forecast (except where a tag shows a measured rate).
-* `backtest-tags.ts` + order-flow panel: a small "↓ 54 % (backtest)" tag on a timeframe row when gold's 5m/15m lean fires, a "Backtested"
+* `backtest-tags.ts` + order-flow panel: a small "↓ 54 % (backtest)" tag on a timeframe row when gold's 15m lean fires, a "Backtested"
   section with BTC's 15m taker-flow and ±1 % book tags (book only when the live book reaches ±1 % both sides), each with its CI, coverage
   and months, and a line per tag in Insights.
 * Tests: `tests/ali-level-edge.test.mts` (hold-out fixture from `fixture.mjs`), `tests/ali-backtest-tags.test.mts`.
 
 `docs/ali/level-edge-backtest.md` (the earlier Jun–Nov study) is superseded by this document.
+
+## 6. Re-run 2026-12-30: the bias with the live absorption rule
+
+PR #1 changed the live absorption input (order-flow.ts) from a flat 0.3 per absorbed bar to 0.15 × the bar's volume in window medians (at most
+2.5), while `bias.mjs` and `panel.mjs` kept 0.3, so gold's percentages were for a formula the panel no longer used. Both now call the panel's
+own `windowAbsorption` (`src/shared/bar-flow.ts`). Same data (the 5m klines downloaded again, checksums verified), splits and rules as above.
+This reads the hold-out a second time; thresholds were
+still picked on validation only. The old code on that data gives the published bias rows again, so the changes below come from the formula alone. The §1–§4 tables are the first run.
+
+| Gold signal | Horizon | Threshold | Before: hold-out hit % | After: hold-out hit % | Fires | Months > 50 % | q (56 tests)¹ | Verdict |
+|---|---|---|---|---|---|---|---|---|
+| bias_5m | 1 bar | lean ≥ 7.5 % | 52.1 [50.7, 53.5] | 52.4 [50.9, 53.9] | 26.0 → 25.7 % | – | – | **no longer passes**² |
+| bias_5m | 4 bars | lean ≥ 10 % | 53.2 [50.4, 56.8] | 53.1 [50.1, 56.8] | 12.1 → 11.7 % | 11/11 | 0.18 | fails FDR, as before |
+| bias_15m | 1 bar | lean ≥ 10 % | 54.1 [51.1, 57.3] | 54.2 [51.0, 57.4] | 12.6 → 12.3 % | 9/11 | 0.05 | **PASS** |
+| bias_15m | 4 bars | lean ≥ 15 % | 66.9 [58.0, 75.0] | 67.3 [59.0, 74.7] | 2.4 → 2.3 % | 9/11 → 10/11 | < 0.001 | **PASS** |
+
+BTC's bias still fails everywhere. Nothing at 1h and above passes on either.
+
+¹ The 40 tests that do not use the bias were not run again; their p comes from the published table.
+² Its validation (Aug–Sep) hit-rate is 51.3 % [50.0, 52.8], and the lower end is just under 50 % (49.97 %; 49.86 % with 10,000 resamples), so no
+threshold is picked. It is a near miss, and the hold-out cannot rescue it: that would be choosing on the hold-out. Its tag is removed.
+
+Not run again: `scan.mjs`, whose `kabs_*` features also changed. None of them had passed, and nothing in the app shows them.
+
+**Interval width (an error in the first run, still open).** `meanBoot` returns the 5th and 95th percentiles, a **90 %** interval; this document
+calls it 95 % throughout and `signals.mjs` turns it into p values as if it were (÷ 3.92 instead of ÷ 3.29). The app's text now says 90 %. The pass
+rules are unchanged here. With the right divisor, only gold 15m → 1 hour (q ≈ 0.01) and BTC ±1 % book → 15m (q ≈ 0.03) stay under q 0.10;
+gold 15m → 15m and BTC's other three would be about 0.16–0.20.

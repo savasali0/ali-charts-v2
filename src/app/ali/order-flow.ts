@@ -12,7 +12,7 @@ import { prefs, setPrefs, OF_PRESETS, OF_DEFAULTS, OF_COUNTS, type OfPrefs, type
 import type { HlwFeed } from './hl-wallets.ts';
 import { dialog, h, row, section, note, checkRow, numberBox, presetPicker, segmented, type PresetChoice } from './ui.ts';
 import { binanceFuturesMirror, binanceFuturesRest, locationBlocked, noteFuturesRestBlocked } from '../../shared/venue-reach.ts';
-import { absorbedUsd, barAbsorbed } from '../../shared/bar-flow.ts';
+import { absorbedUsd, windowAbsorption } from '../../shared/bar-flow.ts';
 
 /** Binance futures klines, retrying `www.binance.com` when `fapi.binance.com` answers a location block. */
 async function binanceKlines(url: string): Promise<unknown> {
@@ -328,18 +328,12 @@ function klParts(bars: readonly Kl[], sub: readonly Kl[], price: number, nBars: 
   const cvd = gross > 0 ? clamp(delta / gross * 4) : 0, ps = reachT > 0 ? clamp(dp / reachT) : 0;
   const div = Math.abs(ps) > 0.25 && Math.abs(cvd) > 0.2 && Math.sign(ps) !== Math.sign(cvd) ? -Math.sign(ps) * Math.min(1, (Math.abs(ps) + Math.abs(cvd)) / 2) : 0;
   // Absorption: a bar of heavy one-sided taker flow whose price did not go its way (sellers absorbed: bids held; buyers absorbed: offers held).
-  const vols = bars.map(k => k[5]).sort((x, y) => x - y), heavy = vols[Math.floor(vols.length * 0.75)] ?? Infinity, medV = vols[Math.floor(vols.length / 2)] ?? 0;
-  let abs = 0; const absorption: OfAbsorption[] = [];
-  for (const k of bars) {
-    const d = 2 * k[6] - k[5]; if (k[5] < heavy || !(k[5] > 0) || Math.abs(d) / k[5] < 0.12) continue;
-    const range = Math.max(1e-9, k[2] - k[3]);
-    if (barAbsorbed(k[1], k[2], k[3], k[4], d)) {
-      const volX = medV > 0 ? k[5] / medV : 1;
-      abs += (d < 0 ? 0.15 : -0.15) * Math.min(2.5, volX);
-      absorption.push({ who: d < 0 ? 'Sellers' : 'Buyers', px: d < 0 ? k[3] + range * 0.25 : k[2] - range * 0.25, usd: absorbedUsd(d < 0 ? 'Sellers' : 'Buyers', k[5], k[6], k[4]), t: k[0], secs: 0, volX, share: Math.abs(d) / k[5], tf: '' });
-    }
-  }
-  return { delta, gross, dp, ps, cvd, div, abs: clamp(abs), absorption };
+  const { abs, hits } = windowAbsorption(bars);
+  const absorption = hits.map(({ bar: k, delta: d, volX }): OfAbsorption => {
+    const range = Math.max(1e-9, k[2] - k[3]), who = d < 0 ? 'Sellers' : 'Buyers';
+    return { who, px: d < 0 ? k[3] + range * 0.25 : k[2] - range * 0.25, usd: absorbedUsd(who, k[5], k[6], k[4]), t: k[0], secs: 0, volX, share: Math.abs(d) / k[5], tf: '' };
+  });
+  return { delta, gross, dp, ps, cvd, div, abs, absorption };
 }
 /**
  * How strongly a timeframe usually leans: the median size of its bar-made score over every window in its history (the live book and pulled
@@ -880,7 +874,7 @@ export function renderOfPanel(box: HTMLElement, r: OfResult | null, compact: boo
   const sub = h('div', 'ai-of-sub', r.replay ? h('span', 'ai-of-replay', `Replay · ${new Date(r.at).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })} · klines, candles and recorded trades up to this moment; the book, pulled walls and Hyperliquid wallets are live-only and left out`) : '', `Overall, higher timeframes weigh more · ${r.agree} of ${r.leaning} leaning timeframes agree · chart ${prim.label}: ${prim.bias.toLowerCase()} ${edgeText(prim.edge)}`);
   // ---- timeframes ----
   const tfRows = r.tfs.map(t => fold(`tf:${t.id}`, t.label, (() => { const x = h('span', 's tf'); x.append(h('b', biasCls(t.bias), t.bias), meterOf(t.edge, t.bias), h('em', biasCls(t.bias), edgeText(t.edge))); if (t.tag) { const g = h('small', `ai-of-bt ${t.tag.dir > 0 ? 'up' : 'down'}`, tagText(t.tag)); g.title = tagDetail(t.tag); x.append(g); } return x; })(),
-    () => [h('small', 'ai-of-dim', `Window ${span(t.winSec)}${t.covered < t.winSec * 0.9 ? ` (trades cover ${span(t.covered)})` : ''} · inputs lean ${(t.score * 100).toFixed(1)} %, ${t.label} usually leans ${(t.typical * 100).toFixed(1)} %${t.typicalFrom ? ` (median of ${t.typicalFrom} past windows)` : ' (typical of BTC and gold)'}: that usual lean reads ±5 %, twice it ±10 %. It says who is in control, not where price goes next: in a Jan–Nov 2026 backtest no lean on BTC, and none on gold at 1h and above, called the next bars better than a coin flip; on gold, strong 5m/15m leans were followed by a small pullback (the tag shows the measured rate when one fires).`),
+    () => [h('small', 'ai-of-dim', `Window ${span(t.winSec)}${t.covered < t.winSec * 0.9 ? ` (trades cover ${span(t.covered)})` : ''} · inputs lean ${(t.score * 100).toFixed(1)} %, ${t.label} usually leans ${(t.typical * 100).toFixed(1)} %${t.typicalFrom ? ` (median of ${t.typicalFrom} past windows)` : ' (typical of BTC and gold)'}: that usual lean reads ±5 %, twice it ±10 %. It says who is in control, not where price goes next: in a Jan–Nov 2026 backtest no lean on BTC, and none on gold at 1h and above, called the next bars better than a coin flip; on gold, strong 15m leans were followed by a small pullback (the tag shows the measured rate when one fires).`),
       ...(t.tag ? [h('small', `ai-of-line ai-of-bt ${t.tag.dir > 0 ? 'up' : 'down'}`, `${tagText(t.tag)} · ${tagDetail(t.tag)}`)] : []), ...breakdown(t)], `ai-of-tf${t.id === r.primary ? ' primary' : ''}`));
   const tfSum = r.tfs.map(t => `${t.label}${arrow(t.bias)}`).join(' ');
   const tfsBox = fold('tfs', 'Timeframes', tfSum, () => tfRows);
@@ -917,7 +911,7 @@ export function renderOfPanel(box: HTMLElement, r: OfResult | null, compact: boo
   const btNow = [...r.tfs.filter(t => t.tag).map(t => t.tag!), ...r.signals];
   const inst = r.inst, bt = inst ? fold('bt', 'Backtested', btNow.length ? btNow.map(t => `${t.name} ${tagText(t)}`).join(' · ') : 'none firing', () => [
     ...btNow.map(t => h('small', `ai-of-line ai-of-bt ${t.dir > 0 ? 'up' : 'down'}`, `${t.name}: ${tagText(t)} · ${tagDetail(t)}`)),
-    h('small', 'ai-of-dim', `What held up on ${inst === 'BTC' ? 'BTC' : 'gold'}'s own data (Jan–Nov 2026, untouched Oct 1 – Nov 20 hold-out, 95 % CI excludes a 50 % coin flip): ${PASSED[inst].join('; ')}. Everything else tested (CVD and absorption on gold, footprint stacks, big trades, OI and funding, sessions, the bias on BTC and on 1h and above) stayed within a coin flip. Small tilts for context, not trade signals: a round trip costs about 10 bps, more than most of them earn.`)]) : null;
+    h('small', 'ai-of-dim', `What held up on ${inst === 'BTC' ? 'BTC' : 'gold'}'s own data (Jan–Nov 2026, untouched Oct 1 – Nov 20 hold-out, 90 % CI excludes a 50 % coin flip): ${PASSED[inst].join('; ')}. Everything else tested (CVD and absorption on gold, footprint stacks, big trades, OI and funding, sessions, the bias on BTC and on 1h and above) stayed within a coin flip. Small tilts for context, not trade signals: a round trip costs about 10 bps, more than most of them earn.`)]) : null;
   const ins = fold('ins', 'Insights', r.insights[0] ?? '', () => [h('ul', 'ai-of-insights', ...r.insights.map(t => h('li', '', t)))]);
   // The head stays put and only the body scrolls (2026-11-22: a sticky head covered the first line on Safari and text ran past the edge).
   const body = h('div', 'ai-of-body', meterOf(r.edge, r.bias), sub, tfsBox, why, absBox, imb, ...(bt ? [bt] : []), h('div', 'ai-of-sec', `Liquidity map · ${r.all.length} clusters · fair chance of a touch in 4h`), ...(next ? [next] : []), side('above'), side('below'), ...(cal ? [cal] : []), ins,

@@ -2,6 +2,9 @@
 
 Results and method: `docs/ali/edge-research.md`. Work dir: run from a scratch dir with `raw/`, `agg/`, `cache/`, `results/`.
 
+Needs Node 22.18 or later: `bias.mjs` and `panel.mjs` import the app's own `src/shared/bar-flow.ts` (on 22.6–22.17 add
+`--experimental-strip-types`).
+
 1. `dl.sh`, `dl2.sh`, `dl3.sh` — bulk files from data.binance.vision (gentle, resumable; no REST).
 2. `agg-all.sh` (→ `agg.mjs`) — aggTrades zips → 1m bars, 5m footprint, absorption groups.
 3. `features.mjs`, `panel.mjs` — per-5m features, absorption/stack events, the feature panel.

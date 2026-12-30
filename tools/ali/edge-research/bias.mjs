@@ -2,6 +2,7 @@
 // tested: does it, or any of its four inputs, predict the next 1 and 4 bars of its timeframe, raw and after the trivial baseline (past
 // returns)? Also: a train-fitted reweighting, judged on the selection period and the hold-out. Out: results/bias.json.
 import fs from 'node:fs'; import { loadBase, ROOT, M5 } from './data.mjs'; import { splitOf, icBoot, ols, meanBoot, DAY, SPLITS } from './stats.mjs';
+import { windowAbsorption } from '../../../src/shared/bar-flow.ts';   // the live panel's own absorption rule
 const TFS = [{ id: '5m', k: 1, nb: 12, L: 600 }, { id: '15m', k: 3, nb: 12, L: 700 }, { id: '1h', k: 12, nb: 12, L: 1000 }, { id: '4h', k: 48, nb: 12, L: 1000 }, { id: '1d', k: 288, nb: 7, L: 600 }];
 const W = { trend: 0.35, cvd: 0.35, abs: 0.15, div: 0.15 }, FLOOR = { ps: 0.2, cvd: 0.03, abs: 0.1, div: 0.1 };
 const clamp = (x, a = -1, b = 1) => Math.max(a, Math.min(b, x));
@@ -20,11 +21,10 @@ for (const sym of (process.argv[2] ?? 'BTCUSDT,XAUUSDT').split(',')) {
       let delta = 0, gross = 0; for (const b of bars) { delta += (2 * b[5] - b[4]) * b[3]; gross += b[4] * b[3]; }
       const dp = c[i] - bars[0][0], reachT = barMove * Math.sqrt(Math.max(1, tf.nb) / 4), cvd = gross > 0 ? clamp(delta / gross * 4) : 0, ps = reachT > 0 ? clamp(dp / reachT) : 0;
       const div = Math.abs(ps) > 0.25 && Math.abs(cvd) > 0.2 && Math.sign(ps) !== Math.sign(cvd) ? -Math.sign(ps) * Math.min(1, (Math.abs(ps) + Math.abs(cvd)) / 2) : 0;
-      const vols = bars.map(b => b[4]).sort((a, b) => a - b), heavy = vols[Math.floor(vols.length * 0.75)]; let abs = 0;
-      for (const b of bars) { const dl = 2 * b[5] - b[4]; if (b[4] < heavy || !(b[4] > 0) || Math.abs(dl) / b[4] < 0.12) continue; const mv = b[3] - b[0], rg = Math.max(1e-9, b[1] - b[2]); if (Math.sign(mv) !== Math.sign(dl) || Math.abs(mv) < rg * 0.2) abs += dl < 0 ? 0.3 : -0.3; }
+      const { abs } = windowAbsorption(bars.map(b => [0, ...b]));
       const s = sd5(i), f1 = Math.log(c[i + tf.k] / c[i]), f4 = Math.log(c[i + 4 * tf.k] / c[i]);
       const p0 = Math.log(c[i] / c[i - tf.k]) / (s * Math.sqrt(tf.k)), p4 = Math.log(c[i] / c[i - 4 * tf.k]) / (s * Math.sqrt(4 * tf.k)), p12 = Math.log(c[i] / c[Math.max(0, i - 12 * tf.k)]) / (s * Math.sqrt(12 * tf.k));
-      parts.push({ i, t: t[i], ps, cvd, abs: clamp(abs), div, y1: f1 / (s * Math.sqrt(tf.k)), y4: f4 / (s * Math.sqrt(4 * tf.k)), raw1: f1, raw4: f4, p0, p4, p12 });
+      parts.push({ i, t: t[i], ps, cvd, abs, div, y1: f1 / (s * Math.sqrt(tf.k)), y4: f4 / (s * Math.sqrt(4 * tf.k)), raw1: f1, raw4: f4, p0, p4, p12 });
     }
     // usual sizes: trailing mean |x| over the last L bars' worth of reads (as the app's typicalOf over its fetched klines)
     const span = tf.L * tf.k * M5; let a = 0; const acc = { ps: 0, cvd: 0, abs: 0, div: 0 }, q = [];
