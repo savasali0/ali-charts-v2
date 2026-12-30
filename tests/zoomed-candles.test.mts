@@ -59,7 +59,7 @@ test('the candle holding a moment, found among longer candles', () => {
 
 test('the candles drawn are the Volume bars\' length: the shortest at least two pixels wide', () => {
   assert.equal(stripTimeframe(H, 20 * D, 1_500).ms, H, '3.1 px: the chart\'s own');
-  assert.equal(stripTimeframe(H, 45 * D, 1_500).ms, 4 * H, '1.4 px an hour: four hours');
+  assert.equal(stripTimeframe(H, 45 * D, 1_500).ms, 2 * H, '1.4 px an hour: two hours');
   assert.equal(stripTimeframe(H, 400 * D, 1_500).ms, D);
 });
 

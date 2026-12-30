@@ -8,9 +8,9 @@ import type { RpcCall } from './protocol.ts';
 export const HISTORY_WAITS: ReadonlySet<RpcCall['method']> = new Set(['columns', 'footprint', 'prints', 'liquidations', 'printSums', 'sizes', 'profile', 'oiProfile', 'range', 'valueAreas', 'absorption', 'absorptionProfile', 'coverage', 'recover']);
 
 /**
- * The newest hours of the recordings the map's own load is answered from meanwhile (`Engine.preview`): the window the map opens on before
- * the history (75 minutes: app/panes/heat-pane.ts) with the half span either side that a load asks for (app/column-holds.ts `columnReach`),
- * and room.
+ * The newest hours of the recordings the map's own load is answered from meanwhile (`Engine.preview`): the widest window a one-minute chart
+ * opens on (110 candles: app/panes/heat-pane.ts `fit`) with the half span either side that a load asks for (app/column-holds.ts
+ * `columnReach`), and room. A longer timeframe opens on more than this: its newest hours show first, the rest when the history lands.
  */
 export const PREVIEW_MS = 3 * 3_600_000;
 

@@ -5,7 +5,7 @@ import type { CandleRow } from './store.ts';
 export interface PriceWindow { tf: string; tfMs: number; from: number; to: number }
 type Window = { t0: number; t1: number };
 export type PriceReader = (id: string, tf: string, from: number, to: number, signal: AbortSignal) => Promise<PriceHistoryAnswer>;
-const MINUTE = 60_000, DAY = 86_400_000;
+const MINUTE = 60_000, DAY = 86_400_000, WEEK = PRICE_TIMEFRAMES['1w']!;
 const priceKey = (target: PriceTarget, tfMs: number): string => `${target.id}|${target.listing.symbol}|${target.listing.unit}|${tfMs}`;
 
 /**
@@ -58,7 +58,9 @@ export function priceWindow(view: Window, width: number, now: number, previousMs
   }
   const budget = Math.max(100, Math.min(400, Math.floor(width / 4)));
   const minimum = Math.max(chartMs, span >= 30 * DAY ? DAY : 0);
-  const intervals = Object.entries(TIMEFRAMES), previous = intervals.find(([, ms]) => ms === previousMs && ms >= minimum);
+  // Days are the longest the line chooses from (weeks below, where days are too many), unless the chart's own candles are longer: the months and
+  // years among the timeframes are calendar buckets, which this cache, cut at multiples of a length, does not have.
+  const intervals = Object.entries(TIMEFRAMES).filter(([, ms]) => ms <= Math.max(DAY, chartMs)), previous = intervals.find(([, ms]) => ms === previousMs && ms >= minimum);
   let choice = intervals.find(([, ms]) => ms >= minimum && span / ms <= budget) ?? intervals[intervals.length - 1]!;
   if (previous && span / previousMs >= budget / 5 && span / previousMs <= budget * 1.15) choice = previous;
   let [tf, tfMs] = choice;
@@ -68,7 +70,7 @@ export function priceWindow(view: Window, width: number, now: number, previousMs
   // half to five years of view, less where it all lies in the past), weeks: the window was refused and the view drew no line and named none (Karl,
   // 2026-11-07). A right-button drag or a touch drag on the time strip has no widest span (the wheel, the keys and a pinch stop at 400 days), so the
   // coarsest is bounded by its newest bars and a view zoomed out over decades still gets the line (BTC's history is a few hundred weeks).
-  for (const [name, ms] of Object.entries(PRICE_TIMEFRAMES)) if (ms > tfMs && to - from > PRICE_QUERY_BARS * tfMs) { tf = name; tfMs = ms; [from, to] = edges(ms); }
+  if (tfMs < WEEK && to - from > PRICE_QUERY_BARS * tfMs) { tf = '1w'; tfMs = WEEK; [from, to] = edges(WEEK); }
   from = Math.max(from, to - PRICE_QUERY_BARS * tfMs);
   return to > from ? { tf, tfMs, from, to } : null;
 }

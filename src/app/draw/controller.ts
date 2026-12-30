@@ -603,8 +603,11 @@ export class DrawController {
       // Ali's: a trend line, a channel's lines or a zone's edges crossed (where they stand now).
       for (const p of alertPrices(d, now)) {
         if (!((before < p && price >= p) || (before > p && price <= p))) continue;
-        const what = d.kind === 'trend' ? 'trend line' : d.kind === 'channel' ? 'channel' : 'zone', way = price > before ? 'up' : 'down';
-        this.host.alert(`Price crossed ${way} through your ${what} at ${fmtPrice(p)}${d.text ? `: ${d.text}` : ''}`, `${d.kind}:${d.id}`);
+        const at = { price: fmtPrice(p) }, up = price > before;
+        const said = d.kind === 'trend' ? (up ? t('Price crossed up through your trend line at {price}', at) : t('Price crossed down through your trend line at {price}', at))
+          : d.kind === 'channel' ? (up ? t('Price crossed up through your channel at {price}', at) : t('Price crossed down through your channel at {price}', at))
+          : (up ? t('Price crossed up through your zone at {price}', at) : t('Price crossed down through your zone at {price}', at));
+        this.host.alert(`${said}${d.text ? `: ${d.text}` : ''}`, `${d.kind}:${d.id}`);
         break;
       }
     }

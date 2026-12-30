@@ -140,8 +140,9 @@ test('a timeframe read before is shown the moment it is chosen, then brought up 
   assert.deepEqual(store.state.candles.map(c => c[4]), [100], 'shown before its read answers');
   source.asked[2]!.resolve([row(T, 120)]); await turn();
   assert.deepEqual(store.state.candles.map(c => c[4]), [120], 'then up to date');
-  assert.deepEqual(prefetchOrder('1h'), ['30m', '4h', '15m', '1d', '5m', '1m']);
-  assert.deepEqual(prefetchOrder('1m'), ['5m', '15m', '30m', '1h', '4h', '1d']);
+  // The timeframes read ahead (`CORE_TIMEFRAMES`), not every one the chart has: a 2h or 45m chart is read when chosen.
+  assert.deepEqual(prefetchOrder('1h'), ['30m', '4h', '15m', '12h', '5m', '1d', '1m', '1w', '1M']);
+  assert.deepEqual(prefetchOrder('1m'), ['5m', '15m', '30m', '1h', '4h', '12h', '1d', '1w', '1M']);
 });
 
 test('a second switch before the first one answers leaves nothing of the one between, and the stream starts no series while its read is out', async () => {

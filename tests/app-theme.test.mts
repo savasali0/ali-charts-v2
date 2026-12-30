@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DEFAULT_THEME, PHONE_DARK_THEME, autoTheme, flippedTheme, initialState, themeChange } from '../src/app/store.ts';
+import { ALI_DEFAULTS_KEY, DEFAULT_THEME, PHONE_DARK_THEME, autoTheme, flippedTheme, initialState, themeChange } from '../src/app/store.ts';
 import { CAUTION, FRAMES, FRAME_STRENGTH, PALETTES, THEME_ORDER, chromeFor, mixHex, resolveThemeId, rgb, textOn, themeColorOf, themeVars, type Palette } from '../src/app/theme.ts';
 import { WEAK_ALPHA, emphasisRamps } from '../src/app/traded/emphasis.ts';
 
@@ -16,6 +16,7 @@ test('every theme is complete, listed once, and has a distinct name', () => {
   assert.equal(new Set(labels).size, labels.length);
   for (const [id, p] of Object.entries(PALETTES)) for (const [key, value] of Object.entries(p)) {
     if (key === 'label' || key === 'dark' || key === 'frame' || key === 'chrome' || key === 'colourSafe') continue;
+    if (key === 'plainFootprint') { assert.equal(typeof value, 'boolean', `${id}.${key}`); continue; }
     assert.match(String(value), /^#[0-9a-f]{6}$/i, `${id}.${key}`);
   }
 });
@@ -145,15 +146,18 @@ test(`the browser's own bars take the page's colour, and in the bevel frame the 
   assert.equal(themeColorOf(PALETTES.terminal!), PALETTES.terminal!.bg);
 });
 
-test('a page opens in Light, and a saved Terminal that was never picked (written while it was the default) goes back to it', () => {
+test('a first visit opens in Obsidian; once Ali\'s defaults were given, a page opens in Light, and a saved Terminal that was never picked (written while it was the default) goes back to it', () => {
   const real = (globalThis as { window?: unknown }).window;
-  const load = (saved: Record<string, unknown> | null): { theme: string; themePicked: boolean } => {
-    (globalThis as { window?: unknown }).window = { innerWidth: 1600, localStorage: { getItem: () => saved ? JSON.stringify(saved) : null, setItem: () => {} } };
+  const load = (saved: Record<string, unknown> | null, given = true): { theme: string; themePicked: boolean } => {
+    (globalThis as { window?: unknown }).window = { innerWidth: 1600, localStorage: { getItem: (key: string) => key === ALI_DEFAULTS_KEY ? (given ? '1' : null) : saved ? JSON.stringify(saved) : null, setItem: () => {} } };
     const state = initialState();
     return { theme: state.theme, themePicked: state.themePicked };
   };
   try {
     assert.equal(DEFAULT_THEME, 'light');
+    // Ali's defaults, given once: the black theme, counted as picked, over a save from before them too (store.ts `aliDefaults`).
+    assert.deepEqual(load(null, false), { theme: 'obsidian', themePicked: true });
+    assert.deepEqual(load({ theme: 'dark', themePicked: true }, false), { theme: 'obsidian', themePicked: true });
     assert.deepEqual(load(null), { theme: 'light', themePicked: false });
     assert.deepEqual(load({ theme: 'terminal' }), { theme: 'light', themePicked: false });
     assert.deepEqual(load({ theme: 'terminal', themePicked: true }), { theme: 'terminal', themePicked: true });
@@ -165,10 +169,10 @@ test('a page opens in Light, and a saved Terminal that was never picked (written
   }
 });
 
-test('a phone follows its own light or dark setting until a theme is picked, dark being Terminal; a desktop opens in Light', () => {
+test('a phone opens in Obsidian at a first visit; once Ali\'s defaults were given it follows its own light or dark setting until a theme is picked, dark being Terminal; a desktop opens in Light', () => {
   const real = { window: (globalThis as { window?: unknown }).window, matchMedia: (globalThis as { matchMedia?: unknown }).matchMedia };
-  const load = (saved: Record<string, unknown> | null, phone: boolean, dark: boolean): { theme: string; themePicked: boolean; slots: { light: string; dark: string } } => {
-    (globalThis as { window?: unknown }).window = { innerWidth: phone ? 390 : 1600, localStorage: { getItem: () => saved ? JSON.stringify(saved) : null, setItem: () => {} } };
+  const load = (saved: Record<string, unknown> | null, phone: boolean, dark: boolean, given = true): { theme: string; themePicked: boolean; slots: { light: string; dark: string } } => {
+    (globalThis as { window?: unknown }).window = { innerWidth: phone ? 390 : 1600, localStorage: { getItem: (key: string) => key === ALI_DEFAULTS_KEY ? (given ? '1' : null) : saved ? JSON.stringify(saved) : null, setItem: () => {} } };
     (globalThis as { matchMedia?: unknown }).matchMedia = (q: string) => ({ matches: q.includes('prefers-color-scheme: dark') && dark, addEventListener: () => {} });
     const state = initialState(phone, phone);
     return { theme: state.theme, themePicked: state.themePicked, slots: state.themeSlots };
@@ -176,6 +180,8 @@ test('a phone follows its own light or dark setting until a theme is picked, dar
   try {
     assert.equal(autoTheme(true, true), 'terminal'); assert.equal(autoTheme(true, false), 'light'); assert.equal(autoTheme(false, true), 'light');
     assert.equal(PALETTES[PHONE_DARK_THEME]!.dark, true);
+    // A first visit is Obsidian whatever the phone says; the light slot stays for the light-or-dark key.
+    for (const dark of [true, false]) assert.deepEqual(load(null, true, dark, false), { theme: 'obsidian', themePicked: true, slots: { light: 'light', dark: 'obsidian' } });
     assert.deepEqual(load(null, true, true), { theme: 'terminal', themePicked: false, slots: { light: 'light', dark: 'terminal' } });
     assert.deepEqual(load(null, true, false), { theme: 'light', themePicked: false, slots: { light: 'light', dark: 'terminal' } });
     assert.equal(load(null, false, true).theme, 'light');

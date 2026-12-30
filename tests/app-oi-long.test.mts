@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { OI_LONG_DEADLINE_MS, OI_LONG_MAX_ROWS, OI_LONG_RETRY_MS, OiLongHistory, oiLongBars, oiLongPeriod, oiLongSeam, oiLongWindow, type OiLongHeld } from '../src/app/panes/oi-long.ts';
 import { chainedOi, oiSumOf, type OiPart } from '../src/app/oi-change.ts';
 import type { OiBar } from '../src/app/store.ts';
+import { BYBIT_OI_PERIODS } from '../src/shared/history.ts';
+import { TIMEFRAMES } from '../src/shared/series.ts';
 
 const MIN = 60_000, HOUR = 3_600_000, DAY = 86_400_000, NOW = 1_800_000_000_000 - (1_800_000_000_000 % DAY);
 const bars = (from: number, n: number, tf: number, level: (i: number) => number): OiBar[] => Array.from({ length: n }, (_, i) => { const v = level(i); return [from + i * tf, v, v, v, v]; });
@@ -13,6 +15,11 @@ test('the long view is read in the chart\'s own readings while they are 2 px apa
   assert.equal(oiLongPeriod(HOUR, 730 * DAY, 1500), DAY, 'two years: daily readings, the longest');
   assert.equal(oiLongPeriod(MIN, HOUR, 1500), 5 * MIN, 'Bybit reads nothing shorter than five minutes');
   assert.equal(oiLongPeriod(4 * HOUR, 730 * DAY, 1500), DAY);
+  // Only the periods Bybit serves, whatever the chart's: a period it lacks is read as several of a shorter one, past the twelve pages of 200
+  // its reader asks at most for a full window.
+  assert.equal(oiLongPeriod(2 * HOUR, 30 * DAY, 1500), 4 * HOUR);
+  assert.equal(oiLongPeriod(7 * DAY, 730 * DAY, 1500), DAY);
+  for (const tf of Object.values(TIMEFRAMES)) for (const days of [1, 10, 60, 200, 400, 2_000]) for (const width of [350, 1_500]) assert.ok(oiLongPeriod(tf, days * DAY, width) in BYBIT_OI_PERIODS, `${tf} over ${days} days in ${width} px`);
 });
 
 // A 1h chart: Bybit's 500 bars, Binance's from 100 bars later (its 30 days end first at 4h; here the shape is what counts), and OKX with none.

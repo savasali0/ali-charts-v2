@@ -11,7 +11,7 @@ npm install
 npm run dev:client    # UI only (Vite): http://localhost:5173
 npm run dev           # typecheck + local live server: http://127.0.0.1:8787
 npm run typecheck
-npm test              # ~30 known baseline failures; do not "fix" them unless the change is intentional
+npm test              # every test passes, and CI requires it
 ```
 
 Mac deploy (when the Mac is on): `git archive` the commit to `~/charting/lmf-deploy.tgz`, then `~/charting/deploy.sh <commit>`. The app listens on `127.0.0.1:5180`. Launchd agents are installed by `tools/ali/mac-install.sh` (server, hl-recorder, history, fp-archive, ml-l4).

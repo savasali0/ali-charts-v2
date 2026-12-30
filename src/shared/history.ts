@@ -280,7 +280,7 @@ export const OI_SAMPLE_VENUES: readonly string[] = ['binance', 'bybit', 'hyperli
 
 /** Open-interest periods each venue's history serves, in ms. */
 const BINANCE_OI_PERIODS: Readonly<Record<number, string>> = { 300_000: '5m', 900_000: '15m', 1_800_000: '30m', 3_600_000: '1h', 14_400_000: '4h', 86_400_000: '1d' };
-const BYBIT_OI_PERIODS: Readonly<Record<number, string>> = { 300_000: '5min', 900_000: '15min', 1_800_000: '30min', 3_600_000: '1h', 14_400_000: '4h', 86_400_000: '1d' };
+export const BYBIT_OI_PERIODS: Readonly<Record<number, string>> = { 300_000: '5min', 900_000: '15min', 1_800_000: '30min', 3_600_000: '1h', 14_400_000: '4h', 86_400_000: '1d' };
 const OKX_OI_PERIODS: Readonly<Record<number, string>> = { 300_000: '5m', 3_600_000: '1H', 86_400_000: '1D' };
 /** At most this many pages a history question reads, oldest last. */
 const OI_PAGES = 12;

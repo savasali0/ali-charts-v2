@@ -73,7 +73,7 @@ const iconButton = (name: GlyphName, label: string, tip: string, cls = 'draw-ico
 
 /** The tools in the order the rail offers them: levels and zones first, the map's own question (Karl, 2026-10-28). */
 const TOOL_ORDER: readonly DrawKind[] = ['level', 'zone', 'trend', 'vline', 'note', 'fib', 'channel', 'position'];
-export const toolName = (k: DrawKind): string => ({ level: t('Level'), trend: t('Trend line'), zone: t('Zone'), vline: t('Vertical line'), note: t('Note'), fib: t('Fib retracement'), channel: t('Parallel channel'), position: t('Long / short position'), fibext: 'Trend-based fib extension', range: 'Price range', measure: 'Date and price range' })[k];
+export const toolName = (k: DrawKind): string => ({ level: t('Level'), trend: t('Trend line'), zone: t('Zone'), vline: t('Vertical line'), note: t('Note'), fib: t('Fib retracement'), channel: t('Parallel channel'), position: t('Long / short position'), fibext: t('Trend-based fib extension'), range: t('Price range'), measure: t('Date and price range') })[k];
 const toolTip = (k: DrawKind): string => ({
   level: t('Level: a line across the map at one price. Its tag on the price axis says the price; selected, it says how far the price is and what rests there in the book now.'),
   trend: t('Trend line: a line between two points, or run on past either end.'),
@@ -83,9 +83,9 @@ const toolTip = (k: DrawKind): string => ({
   fib: t('Fib retracement: the levels between two swings, at 23.6, 38.2, 50, 61.8 and 78.6 percent of the move.'),
   channel: t('Parallel channel: a line between two points and its parallel through a third.'),
   position: t('Long / short position: an entry, a stop and a target over a stretch of time, with how far each is and the risk/reward. A stop below the entry makes it a long, above it a short.'),
-  fibext: 'Trend-based fib extension: a move (two points) projected again from where the next leg starts (the third).',
-  range: 'Price range: how far the price went between two prices, in price and percent.',
-  measure: 'Date and price range: the move between two points in price, percent, candles and time.',
+  fibext: t('Trend-based fib extension: a move (two points) projected again from where the next leg starts (the third).'),
+  range: t('Price range: how far the price went between two prices, in price and percent.'),
+  measure: t('Date and price range: the move between two points in price, percent, candles and time.'),
 })[k];
 const magnetWord = (m: MagnetMode): string => ({ off: t('Off'), weak: t('Weak'), strong: t('Strong') })[m];
 /** How often a selected level's figures are taken again as the price and the book move (ms). */
@@ -421,7 +421,7 @@ export class DrawBar {
     remove.onclick = () => d.remove(id);
     this.#syncEdit.push(x => { copy.disabled = d.readOnly; remove.disabled = x.locked || d.readOnly; });
     if (this.onSettings) {
-      const gear = iconButton('gear', 'Settings', 'Settings: style, text, coordinates, visibility (or double-click the drawing)');
+      const gear = iconButton('gear', t('Settings'), t('Settings: style, text, coordinates, visibility (or double-click the drawing)'));
       gear.onclick = () => this.onSettings?.(id);
       controls.push(gear);
     }

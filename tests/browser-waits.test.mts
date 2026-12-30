@@ -37,10 +37,13 @@ test('the worker waits as waitOf says, notes a load answered from the newest rec
   assert.match(worker, /openRecordings\(database, Date\.now\(\) - BROWSER_RETENTION_MS, \(\) => recording, events, \{ since: Date\.now\(\) - PREVIEW_MS, take: newest \}\)/);
 });
 
-test('the newest hours read first hold the window the map opens on before the history, with the reach its load asks for', () => {
+test('the newest hours read first hold the window a one-minute map opens on, with the reach its load asks for; a longer one is asked for again with the history', () => {
   const pane = fs.readFileSync('src/app/panes/heat-pane.ts', 'utf8');
-  assert.match(pane, /span = Math\.max\(75 \* 60_000, \(now - since\) \* 1\.35\);\s*this\.#liveMargin = span \* 0\.08;/, 'the map opens on 75 minutes before the history');
-  const MIN = 60_000, now = Date.UTC(2026, 10, 7, 12, 0, 30), span = 75 * MIN, margin = span * 0.08;
+  assert.match(pane, /const span = tf \* Math\.round\(Math\.max\(16, Math\.min\(110, this\.plotW \/ slot\)\)\);\s*this\.#liveMargin = span \* this\.#marginFrac\(\);/, 'the map opens on 110 candles at most');
+  assert.match(pane, /#marginFrac\(\): number \{ return [^}]* \? 0\.2 : 0\.08; \}/, 'with 8 % ahead of the live edge at least');
+  const MIN = 60_000, now = Date.UTC(2026, 10, 7, 12, 0, 30), span = 110 * MIN, margin = span * 0.08;
   const reach = columnReach({ t0: now + margin - span, t1: now + margin, p0: 0, p1: 1 }, MIN);
   assert.ok(now - reach.from <= PREVIEW_MS, `the load reaches back ${(now - reach.from) / MIN} minutes`);
+  // Hours or days of candles reach past the newest recordings: the columns drawn from those alone are asked for whole once the day is in.
+  assert.match(fs.readFileSync('src/app/hub.ts', 'utf8'), /if \(columnsEarly\) \{ this\.#columns\.expireWhole\(\); this\.#columnsStale = true; this\.onColumns\(\); \}/);
 });
