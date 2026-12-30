@@ -252,8 +252,10 @@ function main(): void {
     const again = (): void => { void backfill(run).finally(() => setTimeout(again, 10 * 60_000).unref()); };
     setTimeout(again, 45_000).unref();
   }
-  const flushAll = (): void => { for (const r of runs) { try { r.writer.flush(); } catch (e) { log(`${r.coin.coin}: flush failed`, e); } } };
-  setInterval(flushAll, 15_000);
+  const flush = (r: (typeof runs)[number]): void => { try { r.writer.flush(); } catch (e) { log(`${r.coin.coin}: flush failed`, e); } };
+  const flushAll = (): void => { for (const r of runs) flush(r); };
+  // A flush writes the whole open hour again: some 6 MB of BTC by its end, so BTC is written once a minute (about 5 GB a day, not 19).
+  for (const run of runs) setInterval(() => flush(run), run.coin === BTC ? 60_000 : 15_000);
   const stop = (): void => { log('stopping'); for (const r of runs) { try { r.engine.flush(); r.engine.stop(); } catch { /* going */ } } flushAll(); process.exit(0); };
   process.on('SIGTERM', stop); process.on('SIGINT', stop);
 }

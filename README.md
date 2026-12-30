@@ -153,6 +153,7 @@ and the rest keep working.
 BTC history normally comes from a public service. While `history:record` runs, this computer keeps its own copy too, and a page served by
 `server.mjs` loads that copy whenever the public service does not answer. Open `http://127.0.0.1:5180/?coin=BTC&history=own` to read only
 your own recording. The order book cannot be recorded after the fact: hours when the recorder or the computer was off stay empty.
+BTC takes about 170 MB a day, so about 1.2 GB for the seven days kept by default (`ALI_HISTORY_DAYS`).
 
 ## Configuration
 
